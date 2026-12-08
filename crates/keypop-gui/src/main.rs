@@ -87,6 +87,8 @@ struct KeyPopApp {
     visible: bool,
     booted: bool,
     just_shown: bool,
+    has_focused: bool,
+    shown_at: std::time::Instant,
     status: String,
     _hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_id: Option<u32>,
@@ -130,6 +132,8 @@ impl KeyPopApp {
             visible: false,
             booted: false,
             just_shown: false,
+            has_focused: false,
+            shown_at: std::time::Instant::now(),
             status: String::new(),
             _hotkey_manager: manager,
             hotkey_id: id,
@@ -139,12 +143,14 @@ impl KeyPopApp {
     fn show(&mut self, ctx: &egui::Context) {
         self.visible = true;
         self.just_shown = true;
+        self.has_focused = false;
+        self.shown_at = std::time::Instant::now();
         self.query.clear();
         self.selected = 0;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         // Nudge the window surface to redraw after being hidden: resending
         // the size forces a fresh frame on macOS (black-window workaround).
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(440.0, 240.0)));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(460.0, 264.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
     }
@@ -219,9 +225,50 @@ impl eframe::App for KeyPopApp {
             return;
         }
 
-        let panel = egui::CentralPanel::default()
-            .frame(egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::from_rgb(24, 24, 28)));
+        // Click-away to dismiss: hide on focus loss, but only after the
+        // window has actually gained focus once and a short grace period
+        // has passed (prevents the popup vanishing the instant it opens).
+        match ctx.input(|i| i.viewport().focused) {
+            Some(true) => self.has_focused = true,
+            Some(false)
+                if self.has_focused && self.shown_at.elapsed().as_millis() > 400 =>
+            {
+                self.hide(ctx);
+                return;
+            }
+            _ => {}
+        }
+
+        // Liquid Glass card: translucent dark glass, 20px corners, hairline
+        // light stroke, soft drop shadow, transparent window around it.
+        let glass = egui::Frame {
+            fill: egui::Color32::from_rgba_unmultiplied(26, 26, 32, 218),
+            rounding: egui::Rounding::same(20.0),
+            stroke: egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+            ),
+            shadow: egui::epaint::Shadow {
+                offset: egui::vec2(0.0, 10.0),
+                blur: 28.0,
+                spread: 0.0,
+                color: egui::Color32::from_rgba_unmultiplied(0, 0, 0, 110),
+            },
+            outer_margin: egui::Margin::same(12.0),
+            inner_margin: egui::Margin::same(16.0),
+            ..Default::default()
+        };
+        let panel = egui::CentralPanel::default().frame(glass);
         panel.show(ctx, |ui| {
+            // macOS-flavoured accents inside the card.
+            let style = ui.style_mut();
+            style.visuals.selection.bg_fill = egui::Color32::from_rgb(10, 132, 255);
+            style.visuals.selection.stroke =
+                egui::Stroke::new(0.0, egui::Color32::TRANSPARENT);
+            style.visuals.widgets.inactive.rounding = egui::Rounding::same(10.0);
+            style.visuals.widgets.hovered.rounding = egui::Rounding::same(10.0);
+            style.visuals.widgets.active.rounding = egui::Rounding::same(10.0);
+            style.spacing.item_spacing = egui::vec2(8.0, 6.0);
             if self.vault.is_none() {
                 ui.label("🔐 KeyPop — unlock vault");
                 let resp = ui.add(
@@ -267,11 +314,20 @@ impl eframe::App for KeyPopApp {
                 self.selected = 0;
             }
 
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("type to search accounts…  (Enter = copy code)")
-                    .desired_width(f32::INFINITY),
-            );
+            let resp = egui::Frame::none()
+                .fill(egui::Color32::from_rgba_unmultiplied(255, 255, 255, 22))
+                .rounding(egui::Rounding::same(12.0))
+                .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.query)
+                            .frame(false)
+                            .font(egui::FontId::proportional(19.0))
+                            .hint_text("Search accounts…  Enter copies the code")
+                            .desired_width(f32::INFINITY),
+                    )
+                })
+                .inner;
             if self.just_shown {
                 resp.request_focus();
                 self.just_shown = false;
@@ -289,11 +345,64 @@ impl eframe::App for KeyPopApp {
                 self.selected = self.selected.saturating_sub(1);
             }
 
+            ui.add_space(4.0);
             for (row, &idx) in ranked_idx.iter().take(6).enumerate() {
                 let a = &vault.accounts[idx];
                 let (_, remaining) = a.current_code(now()).unwrap_or_default();
-                let label = format!("{}  •  {}   ({}s)", a.issuer, a.account, remaining);
-                let resp = ui.selectable_label(row == self.selected, label);
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+                if row == self.selected {
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::Rounding::same(10.0),
+                        egui::Color32::from_rgb(10, 132, 255),
+                    );
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::Rounding::same(10.0),
+                        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                    );
+                }
+                let text_color = if row == self.selected {
+                    egui::Color32::WHITE
+                } else {
+                    egui::Color32::from_rgb(235, 235, 240)
+                };
+                let sub_color = if row == self.selected {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+                } else {
+                    egui::Color32::from_rgb(150, 150, 160)
+                };
+                ui.painter().text(
+                    rect.left_top() + egui::vec2(12.0, 8.0),
+                    egui::Align2::LEFT_TOP,
+                    format!("{}  ", a.issuer),
+                    egui::FontId::proportional(15.0),
+                    text_color,
+                );
+                let issuer_w = ui.painter()
+                    .layout_no_wrap(
+                        a.issuer.clone(),
+                        egui::FontId::proportional(15.0),
+                        text_color,
+                    )
+                    .size()
+                    .x;
+                ui.painter().text(
+                    rect.left_top() + egui::vec2(12.0 + issuer_w + 6.0, 9.0),
+                    egui::Align2::LEFT_TOP,
+                    a.account.clone(),
+                    egui::FontId::proportional(13.5),
+                    sub_color,
+                );
+                ui.painter().text(
+                    rect.right_top() + egui::vec2(-12.0, 9.0),
+                    egui::Align2::RIGHT_TOP,
+                    format!("{remaining}s"),
+                    egui::FontId::proportional(13.0),
+                    sub_color,
+                );
                 if resp.clicked() {
                     self.selected = row;
                 }
@@ -323,8 +432,9 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("KeyPop")
-            .with_inner_size([440.0, 240.0])
+            .with_inner_size([460.0, 264.0])
             .with_decorations(false)
+            .with_transparent(true)
             .with_always_on_top()
             .with_resizable(false)
             .with_position([480.0, 160.0]),
