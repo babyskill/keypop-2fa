@@ -1,166 +1,323 @@
-//! KeyPop popup — interaction core (hotkey parsing, config, selection state).
+//! KeyPop popup — egui window shell over the tested interaction core.
 //!
-//! The window shell (egui, frameless, always-on-top, global-hotkey crate)
-//! binds to this core on the desktop in Phase 1 — see docs/SPEC.md §6.
-//! Keeping the interaction logic here means it is unit-tested headlessly and
-//! the shell stays a thin renderer: 1 input, a frecency-ranked list,
-//! Enter = copy code + hide, Esc = hide.
+//! Behaviour (docs/SPEC.md §2.1):
+//! - Resident process, window starts hidden.
+//! - Global hotkey (config, default Cmd+K) shows a small frameless window
+//!   with ONE focused input and a frecency-ranked list.
+//! - Enter copies the current code, records history, hides the window,
+//!   and clears the clipboard after `clear_clipboard_seconds`.
+//! - Esc or focus loss hides the window without issuing a code.
 
-use keypop_core::{rank, Account, History};
+mod hotkey;
+
+use eframe::egui;
+use global_hotkey::{
+    hotkey::{Code, HotKey, Modifiers},
+    GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
+};
+use hotkey::{load_config, Config, Hotkey};
+use keypop_core::{rank, History, Vault};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hotkey {
-    pub cmd: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub key: String,
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Parse "cmd+k", "shift+k", "cmd+shift+k", "ctrl+space", "alt+shift+1"…
-pub fn parse_hotkey(s: &str) -> Result<Hotkey, String> {
-    let mut hk = Hotkey { cmd: false, ctrl: false, alt: false, shift: false, key: String::new() };
-    for part in s.to_lowercase().split('+').map(|p| p.trim().to_string()) {
-        match part.as_str() {
-            "cmd" | "command" | "super" | "meta" | "win" => hk.cmd = true,
-            "ctrl" | "control" => hk.ctrl = true,
-            "alt" | "option" => hk.alt = true,
-            "shift" => hk.shift = true,
-            "" => return Err(format!("empty part in hotkey '{s}'")),
-            key => {
-                if !hk.key.is_empty() {
-                    return Err(format!("hotkey '{s}' has more than one key"));
+fn home_dir() -> PathBuf {
+    PathBuf::from(std::env::var("KEYPOP_HOME").unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        format!("{home}/.keypop")
+    }))
+}
+
+fn code_for_key(key: &str) -> Option<Code> {
+    use Code::*;
+    let upper = key.to_uppercase();
+    let mut chars = upper.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c @ 'A'..='Z'), None) => Some(match c {
+            'A' => KeyA, 'B' => KeyB, 'C' => KeyC, 'D' => KeyD, 'E' => KeyE,
+            'F' => KeyF, 'G' => KeyG, 'H' => KeyH, 'I' => KeyI, 'J' => KeyJ,
+            'K' => KeyK, 'L' => KeyL, 'M' => KeyM, 'N' => KeyN, 'O' => KeyO,
+            'P' => KeyP, 'Q' => KeyQ, 'R' => KeyR, 'S' => KeyS, 'T' => KeyT,
+            'U' => KeyU, 'V' => KeyV, 'W' => KeyW, 'X' => KeyX, 'Y' => KeyY,
+            _ => KeyZ,
+        }),
+        (Some(c @ '0'..='9'), None) => Some(match c {
+            '0' => Digit0, '1' => Digit1, '2' => Digit2, '3' => Digit3,
+            '4' => Digit4, '5' => Digit5, '6' => Digit6, '7' => Digit7,
+            '8' => Digit8, _ => Digit9,
+        }),
+        _ => match upper.as_str() {
+            "SPACE" => Some(Space),
+            "ENTER" | "RETURN" => Some(Enter),
+            "TAB" => Some(Tab),
+            _ => None,
+        },
+    }
+}
+
+fn to_hotkey(hk: &Hotkey) -> Option<HotKey> {
+    let mut mods = Modifiers::empty();
+    if hk.cmd {
+        mods |= Modifiers::SUPER;
+    }
+    if hk.ctrl {
+        mods |= Modifiers::CONTROL;
+    }
+    if hk.alt {
+        mods |= Modifiers::ALT;
+    }
+    if hk.shift {
+        mods |= Modifiers::SHIFT;
+    }
+    let code = code_for_key(&hk.key)?;
+    Some(HotKey::new(if mods.is_empty() { None } else { Some(mods) }, code))
+}
+
+struct KeyPopApp {
+    config: Config,
+    vault: Option<Vault>,
+    history: History,
+    password: String,
+    unlock_error: String,
+    query: String,
+    selected: usize,
+    visible: bool,
+    just_shown: bool,
+    status: String,
+    _hotkey_manager: Option<GlobalHotKeyManager>,
+    hotkey_id: Option<u32>,
+}
+
+impl KeyPopApp {
+    fn new(config: Config) -> Self {
+        let mut vault = None;
+        let mut unlock_error = String::new();
+        if let Ok(pw) = std::env::var("KEYPOP_PASSWORD") {
+            if !pw.is_empty() {
+                match Vault::open(&home_dir().join("vault.enc"), &pw) {
+                    Ok(v) => vault = Some(v),
+                    Err(e) => unlock_error = e,
                 }
-                hk.key = key.to_string();
             }
         }
-    }
-    if hk.key.is_empty() {
-        return Err(format!("hotkey '{s}' has no key"));
-    }
-    Ok(hk)
-}
-
-#[derive(Clone, Debug)]
-pub struct Config {
-    pub hotkey: Hotkey,
-    pub copy_on_enter: bool,
-    pub clear_clipboard_seconds: u64,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        // macOS-first default: Cmd+K. `shift+k` is one config line away.
+        // Register the global hotkey.
+        let (manager, id) = match to_hotkey(&config.hotkey) {
+            Some(hk) => match GlobalHotKeyManager::new() {
+                Ok(m) => {
+                    let id = hk.id();
+                    if m.register(hk).is_ok() {
+                        (Some(m), Some(id))
+                    } else {
+                        (Some(m), None)
+                    }
+                }
+                Err(_) => (None, None),
+            },
+            None => (None, None),
+        };
         Self {
-            hotkey: parse_hotkey("cmd+k").unwrap(),
-            copy_on_enter: true,
-            clear_clipboard_seconds: 20,
+            history: History::load(&home_dir().join("history.json")),
+            config,
+            vault,
+            password: String::new(),
+            unlock_error,
+            query: String::new(),
+            selected: 0,
+            visible: false,
+            just_shown: false,
+            status: String::new(),
+            _hotkey_manager: manager,
+            hotkey_id: id,
         }
     }
-}
 
-pub fn load_config(path: &PathBuf) -> Config {
-    let mut cfg = Config::default();
-    let Ok(text) = std::fs::read_to_string(path) else { return cfg };
-    for line in text.lines() {
-        let Some((k, v)) = line.split_once('=') else { continue };
-        let v = v.trim().trim_matches('"');
-        match k.trim() {
-            "hotkey" => {
-                if let Ok(hk) = parse_hotkey(v) {
-                    cfg.hotkey = hk;
-                }
-            }
-            "copy_on_enter" => cfg.copy_on_enter = v == "true",
-            "clear_clipboard_seconds" => {
-                if let Ok(n) = v.parse() {
-                    cfg.clear_clipboard_seconds = n;
-                }
-            }
-            _ => {}
-        }
-    }
-    cfg
-}
-
-/// Selection state for the popup list: the shell renders `visible`,
-/// moves `selected` with ↑/↓, and Enter confirms `selected`.
-pub struct PopupState<'a> {
-    pub query: String,
-    pub visible: Vec<&'a Account>,
-    pub selected: usize,
-}
-
-impl<'a> PopupState<'a> {
-    pub fn new(accounts: &'a [Account], history: &History, now: u64) -> Self {
-        Self { query: String::new(), visible: rank(accounts, history, "", now), selected: 0 }
-    }
-
-    pub fn set_query(&mut self, accounts: &'a [Account], history: &History, q: &str, now: u64) {
-        self.query = q.to_string();
-        self.visible = rank(accounts, history, q, now);
+    fn show(&mut self, ctx: &egui::Context) {
+        self.visible = true;
+        self.just_shown = true;
+        self.query.clear();
         self.selected = 0;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    pub fn move_down(&mut self) {
-        if !self.visible.is_empty() {
-            self.selected = (self.selected + 1).min(self.visible.len() - 1);
+    fn hide(&mut self, ctx: &egui::Context) {
+        self.visible = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    fn poll_hotkey(&mut self, ctx: &egui::Context) {
+        if let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+            if Some(event.id) == self.hotkey_id && event.state == HotKeyState::Pressed {
+                if self.visible {
+                    self.hide(ctx);
+                } else {
+                    self.show(ctx);
+                }
+            }
         }
     }
 
-    pub fn move_up(&mut self) {
-        self.selected = self.selected.saturating_sub(1);
-    }
-
-    pub fn current(&self) -> Option<&'a Account> {
-        self.visible.get(self.selected).copied()
+    fn issue_code(&mut self, ctx: &egui::Context, account_idx: usize) {
+        let Some(vault) = &self.vault else { return };
+        let Some(account) = vault.accounts.get(account_idx) else { return };
+        let account = account.clone();
+        match account.current_code(now()) {
+            Ok((code, _)) => {
+                if self.config.copy_on_enter {
+                    if let Ok(mut cb) = arboard::Clipboard::new() {
+                        let _ = cb.set_text(code.clone());
+                    }
+                    let secs = self.config.clear_clipboard_seconds;
+                    if secs > 0 {
+                        let expected = code.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(secs));
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                if cb.get_text().map(|t| t == expected).unwrap_or(false) {
+                                    let _ = cb.clear();
+                                }
+                            }
+                        });
+                    }
+                }
+                self.history.record(&account.id, now(), "popup");
+                let _ = self.history.save(&home_dir().join("history.json"));
+                self.status = format!("copied code for {}", account.issuer);
+            }
+            Err(e) => self.status = e,
+        }
+        self.hide(ctx);
     }
 }
 
-fn main() {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let cfg = load_config(&PathBuf::from(format!("{home}/.keypop/config.toml")));
-    println!(
-        "keypop-gui core ready — hotkey: cmd={} ctrl={} alt={} shift={} key={} · copy_on_enter={} · clear_clipboard={}s",
-        cfg.hotkey.cmd, cfg.hotkey.ctrl, cfg.hotkey.alt, cfg.hotkey.shift, cfg.hotkey.key,
-        cfg.copy_on_enter, cfg.clear_clipboard_seconds
-    );
-    println!("window shell (egui + global hotkey) is Phase 1 — see docs/SPEC.md");
+impl eframe::App for KeyPopApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_hotkey(ctx);
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        if !self.visible {
+            return;
+        }
+        if ctx.input(|i| i.viewport().focused == Some(false)) {
+            self.hide(ctx);
+            return;
+        }
+
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if self.vault.is_none() {
+                ui.label("🔐 KeyPop — unlock vault");
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.password)
+                        .password(true)
+                        .hint_text("master password")
+                        .desired_width(f32::INFINITY),
+                );
+                if self.just_shown {
+                    resp.request_focus();
+                    self.just_shown = false;
+                }
+                let try_unlock = ui.button("Unlock").clicked()
+                    || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if !self.unlock_error.is_empty() {
+                    ui.colored_label(egui::Color32::RED, &self.unlock_error);
+                }
+                if try_unlock {
+                    match Vault::open(&home_dir().join("vault.enc"), &self.password) {
+                        Ok(v) => {
+                            self.vault = Some(v);
+                            self.unlock_error.clear();
+                            self.password.clear();
+                            self.just_shown = true;
+                        }
+                        Err(e) => self.unlock_error = e,
+                    }
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.hide(ctx);
+                }
+                return;
+            }
+
+            // Unlocked: ONE input + ranked list.
+            let vault = self.vault.as_ref().unwrap();
+            let ranked = rank(&vault.accounts, &self.history, &self.query, now());
+            let ranked_idx: Vec<usize> = ranked
+                .iter()
+                .map(|a| vault.accounts.iter().position(|x| x.id == a.id).unwrap())
+                .collect();
+            if self.selected >= ranked_idx.len() {
+                self.selected = 0;
+            }
+
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("type to search accounts…  (Enter = copy code)")
+                    .desired_width(f32::INFINITY),
+            );
+            if self.just_shown {
+                resp.request_focus();
+                self.just_shown = false;
+            }
+            if resp.changed() {
+                self.selected = 0;
+            }
+
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                if !ranked_idx.is_empty() {
+                    self.selected = (self.selected + 1).min(ranked_idx.len() - 1);
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                self.selected = self.selected.saturating_sub(1);
+            }
+
+            for (row, &idx) in ranked_idx.iter().take(6).enumerate() {
+                let a = &vault.accounts[idx];
+                let (_, remaining) = a.current_code(now()).unwrap_or_default();
+                let label = format!("{}  •  {}   ({}s)", a.issuer, a.account, remaining);
+                let resp = ui.selectable_label(row == self.selected, label);
+                if resp.clicked() {
+                    self.selected = row;
+                }
+                if resp.double_clicked() {
+                    self.issue_code(ctx, idx);
+                    return;
+                }
+            }
+            if ranked_idx.is_empty() {
+                ui.weak("no account matches");
+            }
+
+            if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if let Some(&idx) = ranked_idx.get(self.selected) {
+                    self.issue_code(ctx, idx);
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.hide(ctx);
+            }
+        });
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hotkey_variants() {
-        let hk = parse_hotkey("cmd+k").unwrap();
-        assert!(hk.cmd && hk.key == "k" && !hk.shift);
-        let hk = parse_hotkey("shift+k").unwrap();
-        assert!(hk.shift && hk.key == "k" && !hk.cmd);
-        let hk = parse_hotkey("Cmd+Shift+K").unwrap();
-        assert!(hk.cmd && hk.shift && hk.key == "k");
-        assert!(parse_hotkey("cmd+").is_err());
-        assert!(parse_hotkey("cmd+k+j").is_err());
-    }
-
-    #[test]
-    fn popup_navigation_clamps() {
-        let accounts = vec![
-            Account::new("GitHub", "a@b.c", "JBSWY3DPEHPK3PXP"),
-            Account::new("AWS", "a@b.c", "JBSWY3DPEHPK3PXP"),
-        ];
-        let history = History::default();
-        let mut st = PopupState::new(&accounts, &history, 1_700_000_000);
-        assert_eq!(st.visible.len(), 2);
-        st.move_down();
-        st.move_down();
-        assert_eq!(st.selected, 1);
-        st.move_up();
-        assert_eq!(st.selected, 0);
-        st.set_query(&accounts, &history, "git", 1_700_000_000);
-        assert_eq!(st.visible.len(), 1);
-        assert_eq!(st.current().unwrap().issuer, "GitHub");
-    }
+fn main() -> eframe::Result<()> {
+    let config = load_config(&home_dir().join("config.toml"));
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("KeyPop")
+            .with_inner_size([440.0, 240.0])
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_resizable(false)
+            .with_visible(false)
+            .with_position([480.0, 160.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "KeyPop",
+        options,
+        Box::new(|_cc| Ok(Box::new(KeyPopApp::new(config)))),
+    )
 }

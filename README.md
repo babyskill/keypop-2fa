@@ -70,6 +70,6 @@ Xem `docs/MCP.md`. Tóm tắt: đăng ký `keypop-mcp` như stdio server, Muse s
 - [x] History / frecency (có unit test)
 - [x] CLI add/list/code/recent/import otpauth
 - [x] MCP server stdio, test được bằng JSON-RPC thô (xem `examples/mcp_smoke.sh`)
-- [ ] GUI popup egui + global hotkey (skeleton đã có, cần chạy thử trên máy Mac thật)
+- [x] GUI popup egui + global hotkey (code xong, `scripts/install-mac.sh` để build/cài trên Mac — cần chạy thử trên máy Mac thật)
 - [ ] Lưu master key vào macOS Keychain để MCP không cần mật khẩu trong file cấu hình
 - [ ] Import hàng loạt từ Google Sheet cũ (`2fa-sheet-tool`) và từ file export Aegis / 2FAS
