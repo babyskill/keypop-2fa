@@ -289,7 +289,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func windowResignedKey() {
+        if ProcessInfo.processInfo.environment["KEYPOP_STICKY"] == "1" { return }
         hidePopup()
+    }
+
+    static func dbg(_ message: String) {
+        let line = "\(Date()) \(message)\n"
+        let url = URL(fileURLWithPath: "/tmp/kp-state.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(line.data(using: .utf8)!)
+            try? handle.close()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
     }
 
     private func fitPanel() {
@@ -308,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.flash = ""
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        Self.dbg("showPopup frame=\(panel.frame) visible=\(panel.isVisible) key=\(panel.isKeyWindow) unlocked=\(model.unlocked) accounts=\(model.accounts.count)")
         // Refit after SwiftUI lays out the (possibly changed) content.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             self?.fitPanel()
