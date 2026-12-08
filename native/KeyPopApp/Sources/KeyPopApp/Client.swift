@@ -42,6 +42,15 @@ final class KeyPopClient {
         p.arguments = ["serve"]
         var env = ProcessInfo.processInfo.environment
         env["KEYPOP_PASSWORD"] = password
+        if env["KEYPOP_HOME"] == nil,
+           let raw = try? String(contentsOfFile: "/tmp/keypop-test-env", encoding: .utf8) {
+            for line in raw.split(separator: "\n") {
+                let parts = line.split(separator: "=", maxSplits: 1)
+                if parts.count == 2, parts[0] == "KEYPOP_HOME" {
+                    env["KEYPOP_HOME"] = String(parts[1])
+                }
+            }
+        }
         p.environment = env
         let inPipe = Pipe()
         let outPipe = Pipe()

@@ -2,6 +2,24 @@ import AppKit
 import Carbon
 import SwiftUI
 
+/// Test hooks: KEYPOP_* values come from the process environment, or —
+/// when the app is launched via LaunchServices (`open`), which drops env —
+/// from /tmp/keypop-test-env (KEY=VALUE lines). Test setups only.
+enum TestEnv {
+    static func get(_ key: String) -> String? {
+        if let v = ProcessInfo.processInfo.environment[key], !v.isEmpty { return v }
+        if let raw = try? String(contentsOfFile: "/tmp/keypop-test-env", encoding: .utf8) {
+            for line in raw.split(separator: "\n") {
+                let parts = line.split(separator: "=", maxSplits: 1)
+                if parts.count == 2, String(parts[0]) == key {
+                    return String(parts[1])
+                }
+            }
+        }
+        return nil
+    }
+}
+
 // MARK: - Model
 
 final class PopupModel: ObservableObject {
@@ -276,12 +294,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Dev/test hooks: KEYPOP_SHOW=1 shows the popup at launch;
         // KEYPOP_PASSWORD unlocks without typing (test vaults only).
-        let env = ProcessInfo.processInfo.environment
-        if let pw = env["KEYPOP_PASSWORD"], !pw.isEmpty {
+        if let pw = TestEnv.get("KEYPOP_PASSWORD") {
             model.passwordInput = pw
             model.tryUnlock()
         }
-        if env["KEYPOP_SHOW"] == "1" {
+        if TestEnv.get("KEYPOP_SHOW") == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 self?.showPopup()
             }
@@ -289,7 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func windowResignedKey() {
-        if ProcessInfo.processInfo.environment["KEYPOP_STICKY"] == "1" { return }
+        if TestEnv.get("KEYPOP_STICKY") == "1" { return }
         hidePopup()
     }
 
