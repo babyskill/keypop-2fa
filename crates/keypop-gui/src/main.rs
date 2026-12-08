@@ -85,6 +85,7 @@ struct KeyPopApp {
     query: String,
     selected: usize,
     visible: bool,
+    booted: bool,
     just_shown: bool,
     status: String,
     _hotkey_manager: Option<GlobalHotKeyManager>,
@@ -127,6 +128,7 @@ impl KeyPopApp {
             query: String::new(),
             selected: 0,
             visible: false,
+            booted: false,
             just_shown: false,
             status: String::new(),
             _hotkey_manager: manager,
@@ -140,7 +142,11 @@ impl KeyPopApp {
         self.query.clear();
         self.selected = 0;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        // Nudge the window surface to redraw after being hidden: resending
+        // the size forces a fresh frame on macOS (black-window workaround).
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(440.0, 240.0)));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     fn hide(&mut self, ctx: &egui::Context) {
@@ -197,15 +203,25 @@ impl eframe::App for KeyPopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_hotkey(ctx);
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        // Boot frame: the window is created visible (starting hidden renders
+        // black on macOS with eframe 0.29), rendered once, then hidden.
+        if !self.booted {
+            self.booted = true;
+            if !self.visible {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.label("KeyPop");
+                });
+                self.hide(ctx);
+                return;
+            }
+        }
         if !self.visible {
             return;
         }
-        if ctx.input(|i| i.viewport().focused == Some(false)) {
-            self.hide(ctx);
-            return;
-        }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        let panel = egui::CentralPanel::default()
+            .frame(egui::Frame::central_panel(&ctx.style()).fill(egui::Color32::from_rgb(24, 24, 28)));
+        panel.show(ctx, |ui| {
             if self.vault.is_none() {
                 ui.label("🔐 KeyPop — unlock vault");
                 let resp = ui.add(
@@ -311,7 +327,6 @@ fn main() -> eframe::Result<()> {
             .with_decorations(false)
             .with_always_on_top()
             .with_resizable(false)
-            .with_visible(false)
             .with_position([480.0, 160.0]),
         ..Default::default()
     };
