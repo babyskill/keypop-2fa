@@ -303,6 +303,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.showPopup()
             }
         }
+        if TestEnv.get("KEYPOP_SELFTEST") == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self, let view = self.panel.contentView,
+                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                else { return }
+                view.cacheDisplay(in: view.bounds, to: rep)
+                if let data = rep.representation(using: .png, properties: [:]) {
+                    try? data.write(to: URL(fileURLWithPath: "/tmp/keypop-selftest.png"))
+                }
+                Self.dbg("selftest captured bounds=\(view.bounds)")
+            }
+        }
     }
 
     @objc private func windowResignedKey() {
