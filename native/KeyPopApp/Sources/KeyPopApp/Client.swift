@@ -1,0 +1,105 @@
+import Foundation
+
+struct KPAccount: Codable, Identifiable, Equatable {
+    let id: String
+    let issuer: String
+    let account: String
+    var seconds_remaining: Int?
+}
+
+struct SearchResponse: Codable { let accounts: [KPAccount] }
+struct CodeResponse: Codable {
+    let code: String
+    let account_id: String
+    let issuer: String
+    let account: String
+    let seconds_remaining: Int
+    let copied: Bool
+}
+
+/// Talks to a resident `keypop serve` process (JSON lines over pipes).
+/// The vault is unlocked once inside that Rust process — Argon2 does not
+/// run per keystroke. Secrets never enter this process; it only ever
+/// receives account metadata and 6-digit codes.
+final class KeyPopClient {
+    private var proc: Process?
+    private var stdinHandle: FileHandle?
+    private var stdoutHandle: FileHandle?
+    private let lock = NSLock()
+
+    private var binary: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidate = "\(home)/.local/bin/keypop"
+        return FileManager.default.isExecutableFile(atPath: candidate) ? candidate : "/usr/local/bin/keypop"
+    }
+
+    /// Start (or restart) the server with the given master password.
+    /// Returns true when the server answers a ping (i.e. password correct).
+    func unlock(password: String) -> Bool {
+        stop()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: binary)
+        p.arguments = ["serve"]
+        var env = ProcessInfo.processInfo.environment
+        env["KEYPOP_PASSWORD"] = password
+        p.environment = env
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = Pipe()
+        do { try p.run() } catch { return false }
+        proc = p
+        stdinHandle = inPipe.fileHandleForWriting
+        stdoutHandle = outPipe.fileHandleForReading
+        let resp = request(["cmd": "ping"])
+        return resp != nil
+    }
+
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let p = proc, p.isRunning { p.terminate() }
+        proc = nil
+        stdinHandle = nil
+        stdoutHandle = nil
+    }
+
+    var isUnlocked: Bool { proc?.isRunning == true }
+
+    /// Send one JSON request line, read one JSON response line.
+    private func request(_ obj: [String: Any]) -> [String: Any]? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let stdinHandle, let stdoutHandle,
+              let data = try? JSONSerialization.data(withJSONObject: obj)
+        else { return nil }
+        var line = data
+        line.append(0x0A)
+        do { try stdinHandle.write(contentsOf: line) } catch { return nil }
+        // Read byte-by-byte until newline (responses are small).
+        var buf = Data()
+        while true {
+            let chunk = stdoutHandle.readData(ofLength: 1)
+            if chunk.isEmpty { return nil }
+            if chunk[0] == 0x0A { break }
+            buf.append(chunk)
+        }
+        return (try? JSONSerialization.jsonObject(with: buf)) as? [String: Any]
+    }
+
+    func search(_ query: String) -> [KPAccount] {
+        guard let resp = request(["cmd": "search", "query": query]),
+              let data = try? JSONSerialization.data(withJSONObject: resp),
+              let decoded = try? JSONDecoder().decode(SearchResponse.self, from: data)
+        else { return [] }
+        return decoded.accounts
+    }
+
+    func code(for account: KPAccount) -> CodeResponse? {
+        guard let resp = request(["cmd": "code", "id": account.id]),
+              let data = try? JSONSerialization.data(withJSONObject: resp)
+        else { return nil }
+        return try? JSONDecoder().decode(CodeResponse.self, from: data)
+    }
+}

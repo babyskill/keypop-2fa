@@ -83,6 +83,8 @@ fn main() {
         "init" => cmd_init(),
         "add" => cmd_add(rest),
         "list" => cmd_list(),
+        "search" => cmd_search(rest),
+        "serve" => cmd_serve(),
         "code" => cmd_code(rest),
         "recent" => cmd_recent(rest),
         "import" => cmd_import(rest),
@@ -124,14 +126,43 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
 
 fn cmd_list() -> Result<(), String> {
     let vault = open_vault()?;
+    if std::env::args().any(|a| a == "--json") {
+        let list: Vec<_> = vault
+            .accounts
+            .iter()
+            .map(|a| serde_json::json!({ "id": a.id, "issuer": a.issuer, "account": a.account }))
+            .collect();
+        println!("{}", serde_json::json!({ "accounts": list }));
+        return Ok(());
+    }
     for a in &vault.accounts {
         println!("{}\t{}\t{}", a.id, a.issuer, a.account);
     }
     Ok(())
 }
 
+/// `keypop search <query> --json` — ranked candidates for the native UI.
+/// Never returns codes or secrets; the UI calls `code` for the chosen id.
+fn cmd_search(args: &[String]) -> Result<(), String> {
+    let query = args.iter().filter(|a| a.as_str() != "--json").cloned().collect::<Vec<_>>().join(" ");
+    let vault = open_vault()?;
+    let history = History::load(&history_path());
+    let ranked = rank(&vault.accounts, &history, &query, now());
+    let list: Vec<_> = ranked
+        .iter()
+        .take(8)
+        .map(|a| {
+            let (_, remaining) = a.current_code(now()).unwrap_or_default();
+            serde_json::json!({ "id": a.id, "issuer": a.issuer, "account": a.account, "seconds_remaining": remaining })
+        })
+        .collect();
+    println!("{}", serde_json::json!({ "accounts": list }));
+    Ok(())
+}
+
 fn cmd_code(args: &[String]) -> Result<(), String> {
-    let query = args.join(" ");
+    let json_out = args.iter().any(|a| a == "--json");
+    let query = args.iter().filter(|a| a.as_str() != "--json").cloned().collect::<Vec<_>>().join(" ");
     let vault = open_vault()?;
     let mut history = History::load(&history_path());
     let ranked = rank(&vault.accounts, &history, &query, now());
@@ -154,8 +185,86 @@ fn cmd_code(args: &[String]) -> Result<(), String> {
     history.save(&history_path())?;
     audit("cli", &account.id, "code-issued");
     let copied = copy_to_clipboard(&code);
-    println!("{}  ({} / {}, {}s left{})", code, account.issuer, account.account, remaining, if copied { ", copied" } else { "" });
+    if json_out {
+        println!(
+            "{}",
+            serde_json::json!({ "code": code, "account_id": account.id, "issuer": account.issuer, "account": account.account, "seconds_remaining": remaining, "copied": copied })
+        );
+    } else {
+        println!("{}  ({} / {}, {}s left{})", code, account.issuer, account.account, remaining, if copied { ", copied" } else { "" });
+    }
     Ok(())
+}
+
+/// `keypop serve` — resident JSON-lines server for the native UI.
+/// The vault is opened ONCE (Argon2 runs once), then each stdin line is a
+/// request: {"cmd":"search","query":"git"} / {"cmd":"code","id":"..."} /
+/// {"cmd":"list"} / {"cmd":"ping"}. Each answer is one JSON line.
+/// Secrets never leave this process; answers contain metadata + codes only.
+fn cmd_serve() -> Result<(), String> {
+    use std::io::BufRead;
+    let vault = open_vault()?;
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: serde_json::Value =
+            serde_json::from_str(&line).unwrap_or(serde_json::Value::Null);
+        let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let answer = serve_one(&vault, cmd, &req);
+        let _ = writeln!(stdout, "{answer}");
+        let _ = stdout.flush();
+    }
+    Ok(())
+}
+
+fn serve_one(vault: &Vault, cmd: &str, req: &serde_json::Value) -> serde_json::Value {
+    match cmd {
+        "ping" => serde_json::json!({ "ok": true }),
+        "list" => {
+            let list: Vec<_> = vault
+                .accounts
+                .iter()
+                .map(|a| serde_json::json!({ "id": a.id, "issuer": a.issuer, "account": a.account }))
+                .collect();
+            serde_json::json!({ "accounts": list })
+        }
+        "search" => {
+            let query = req.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let history = History::load(&history_path());
+            let ranked = rank(&vault.accounts, &history, query, now());
+            let list: Vec<_> = ranked
+                .iter()
+                .take(8)
+                .map(|a| {
+                    let (_, remaining) = a.current_code(now()).unwrap_or_default();
+                    serde_json::json!({ "id": a.id, "issuer": a.issuer, "account": a.account, "seconds_remaining": remaining })
+                })
+                .collect();
+            serde_json::json!({ "accounts": list })
+        }
+        "code" => {
+            let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match vault.find(id) {
+                Some(account) => match account.current_code(now()) {
+                    Ok((code, remaining)) => {
+                        let mut history = History::load(&history_path());
+                        history.record(&account.id, now(), "popup-native");
+                        let _ = history.save(&history_path());
+                        audit("popup-native", &account.id, "code-issued");
+                        let copied = copy_to_clipboard(&code);
+                        serde_json::json!({ "code": code, "account_id": account.id, "issuer": account.issuer, "account": account.account, "seconds_remaining": remaining, "copied": copied })
+                    }
+                    Err(e) => serde_json::json!({ "error": e }),
+                },
+                None => serde_json::json!({ "error": "unknown account id" }),
+            }
+        }
+        _ => serde_json::json!({ "error": format!("unknown cmd {cmd}") }),
+    }
 }
 
 fn cmd_recent(args: &[String]) -> Result<(), String> {
