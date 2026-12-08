@@ -1,0 +1,13 @@
+[package]
+name = "keypop-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "keypop"
+path = "src/main.rs"
+
+[dependencies]
+keypop-core = { path = "../keypop-core" }
+serde_json = "1"

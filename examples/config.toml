@@ -1,0 +1,6 @@
+# ~/.keypop/config.toml — copy and edit
+hotkey = "cmd+k"
+# hotkey = "shift+k"
+# hotkey = "cmd+shift+k"
+copy_on_enter = true
+clear_clipboard_seconds = 20

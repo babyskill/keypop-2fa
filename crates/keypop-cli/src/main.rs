@@ -1,0 +1,190 @@
+//! KeyPop CLI: init / add / list / code / recent / import.
+//! Password comes from KEYPOP_PASSWORD or an interactive prompt (stderr).
+
+use keypop_core::{otpauth, rank, Account, History, Vault};
+use std::io::Write;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn home_dir() -> PathBuf {
+    PathBuf::from(std::env::var("KEYPOP_HOME").unwrap_or_else(|_| {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        format!("{home}/.keypop")
+    }))
+}
+
+fn vault_path() -> PathBuf {
+    home_dir().join("vault.enc")
+}
+fn history_path() -> PathBuf {
+    home_dir().join("history.json")
+}
+
+fn password() -> Result<String, String> {
+    if let Ok(p) = std::env::var("KEYPOP_PASSWORD") {
+        if !p.is_empty() {
+            return Ok(p);
+        }
+    }
+    eprint!("KeyPop master password: ");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(line.trim().to_string())
+}
+
+fn open_vault() -> Result<Vault, String> {
+    Vault::open(&vault_path(), &password()?)
+}
+
+fn audit(channel: &str, account_id: &str, result: &str) {
+    let line = format!("{}\t{}\t{}\t{}\n", now(), channel, account_id, result);
+    let path = home_dir().join("audit.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+fn copy_to_clipboard(text: &str) -> bool {
+    for (cmd, args) in [
+        ("pbcopy", vec![]),
+        ("wl-copy", vec![]),
+        ("xclip", vec!["-selection", "clipboard"]),
+    ] {
+        if let Ok(mut child) = std::process::Command::new(cmd)
+            .args(&args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().map(|s| s.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn arg_value(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cmd = args.first().map(|s| s.as_str()).unwrap_or("help");
+    let rest = if args.len() > 1 { &args[1..] } else { &[] };
+    let result = match cmd {
+        "init" => cmd_init(),
+        "add" => cmd_add(rest),
+        "list" => cmd_list(),
+        "code" => cmd_code(rest),
+        "recent" => cmd_recent(rest),
+        "import" => cmd_import(rest),
+        _ => {
+            eprintln!(
+                "keypop — light Rust 2FA\n\nUSAGE:\n  keypop init\n  keypop add --issuer GitHub --account you@mail --secret BASE32\n  keypop add --uri 'otpauth://totp/...'\n  keypop list\n  keypop code <query>     fuzzy search, prints + copies the code\n  keypop recent [--limit 5]\n  keypop import <otpauth-uris.txt>"
+            );
+            Ok(())
+        }
+    };
+    if let Err(e) = result {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn cmd_init() -> Result<(), String> {
+    let pw = password()?;
+    let v = Vault::create(&vault_path(), &pw)?;
+    println!("vault created at {}", v.path.display());
+    Ok(())
+}
+
+fn cmd_add(args: &[String]) -> Result<(), String> {
+    let mut vault = open_vault()?;
+    let account = if let Some(uri) = arg_value(args, "--uri") {
+        otpauth::parse_otpauth(&uri)?
+    } else {
+        let issuer = arg_value(args, "--issuer").ok_or("--issuer required")?;
+        let account = arg_value(args, "--account").ok_or("--account required")?;
+        let secret = arg_value(args, "--secret").ok_or("--secret required")?;
+        Account::new(&issuer, &account, &secret)
+    };
+    let id = vault.upsert(account);
+    vault.save()?;
+    println!("saved: {id}");
+    Ok(())
+}
+
+fn cmd_list() -> Result<(), String> {
+    let vault = open_vault()?;
+    for a in &vault.accounts {
+        println!("{}\t{}\t{}", a.id, a.issuer, a.account);
+    }
+    Ok(())
+}
+
+fn cmd_code(args: &[String]) -> Result<(), String> {
+    let query = args.join(" ");
+    let vault = open_vault()?;
+    let mut history = History::load(&history_path());
+    let ranked = rank(&vault.accounts, &history, &query, now());
+    let Some(account) = ranked.first() else {
+        audit("cli", "-", "no-match");
+        return Err(format!("no account matches '{query}'"));
+    };
+    if ranked.len() > 1 && keypop_core::fuzzy_score(ranked[1], &query)
+        == keypop_core::fuzzy_score(account, &query)
+    {
+        eprintln!("ambiguous — candidates:");
+        for a in &ranked {
+            eprintln!("  {} ({} / {})", a.id, a.issuer, a.account);
+        }
+        audit("cli", "-", "ambiguous");
+        return Err("refine the query".into());
+    }
+    let (code, remaining) = account.current_code(now())?;
+    history.record(&account.id, now(), "cli");
+    history.save(&history_path())?;
+    audit("cli", &account.id, "code-issued");
+    let copied = copy_to_clipboard(&code);
+    println!("{}  ({} / {}, {}s left{})", code, account.issuer, account.account, remaining, if copied { ", copied" } else { "" });
+    Ok(())
+}
+
+fn cmd_recent(args: &[String]) -> Result<(), String> {
+    let limit: usize = arg_value(args, "--limit").and_then(|v| v.parse().ok()).unwrap_or(5);
+    let vault = open_vault()?;
+    let history = History::load(&history_path());
+    let ranked = rank(&vault.accounts, &history, "", now());
+    for a in ranked.iter().take(limit) {
+        let (uses, last) = history
+            .entries
+            .get(&a.id)
+            .map(|e| (e.use_count, e.last_used_at))
+            .unwrap_or((0, 0));
+        println!("{}\t{}\t{}\tuses={} last={}", a.id, a.issuer, a.account, uses, last);
+    }
+    Ok(())
+}
+
+fn cmd_import(args: &[String]) -> Result<(), String> {
+    let file = args.first().ok_or("usage: keypop import <file with otpauth URIs, one per line>")?;
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut vault = open_vault()?;
+    let mut count = 0;
+    for line in text.lines().map(|l| l.trim()).filter(|l| l.starts_with("otpauth://")) {
+        let account = otpauth::parse_otpauth(line)?;
+        vault.upsert(account);
+        count += 1;
+    }
+    vault.save()?;
+    println!("imported {count} account(s)");
+    Ok(())
+}
