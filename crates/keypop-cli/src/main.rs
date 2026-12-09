@@ -263,6 +263,19 @@ fn serve_one(vault: &mut Vault, cmd: &str, req: &serde_json::Value) -> serde_jso
                 None => serde_json::json!({ "error": "unknown account id" }),
             }
         }
+        "display" => {
+            // Show the selected account's current code in the popup list.
+            // Display only: no history record, no audit entry, no clipboard,
+            // so the popup can refresh it live without polluting frecency.
+            let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match vault.find(id) {
+                Some(account) => match account.current_code(now()) {
+                    Ok((code, remaining)) => serde_json::json!({ "code": code, "account_id": account.id, "seconds_remaining": remaining }),
+                    Err(e) => serde_json::json!({ "error": e }),
+                },
+                None => serde_json::json!({ "error": "unknown account id" }),
+            }
+        }
         "save" => serve_save(vault, req),
         "remove" => {
             let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");

@@ -22,6 +22,11 @@ struct PeekResponse: Codable {
     let account: String
     let seconds_remaining: Int
 }
+struct DisplayResponse: Codable {
+    let code: String
+    let account_id: String
+    let seconds_remaining: Int
+}
 
 /// Talks to a resident `keypop serve` process (JSON lines over pipes).
 /// The vault is unlocked once inside that Rust process — Argon2 does not
@@ -109,6 +114,15 @@ final class KeyPopClient {
               let decoded = try? JSONDecoder().decode(SearchResponse.self, from: data)
         else { return [] }
         return decoded.accounts
+    }
+
+    /// Current code for DISPLAY in the list (no history/audit/clipboard).
+    func displayCode(for account: KPAccount) -> DisplayResponse? {
+        guard let resp = request(["cmd": "display", "id": account.id]),
+              resp["error"] == nil,
+              let data = try? JSONSerialization.data(withJSONObject: resp)
+        else { return nil }
+        return try? JSONDecoder().decode(DisplayResponse.self, from: data)
     }
 
     func code(for account: KPAccount) -> CodeResponse? {

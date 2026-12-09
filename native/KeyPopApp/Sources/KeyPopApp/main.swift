@@ -27,7 +27,12 @@ final class PopupModel: ObservableObject {
 
     @Published var query: String = "" { didSet { refresh() } }
     @Published var accounts: [KPAccount] = []
-    @Published var selected: Int = 0
+    @Published var selected: Int = 0 { didSet { fetchSelectedCode() } }
+    // Live code of the selected account, shown in its row. Display-only
+    // fetch (the Rust `display` command records nothing).
+    @Published var selectedCode: String = ""
+    @Published var selectedSeconds: Int = 0
+    private var selectedCodeId: String = ""
     @Published var unlocked: Bool = false
     @Published var passwordInput: String = ""
     @Published var unlockError: String = ""
@@ -65,6 +70,12 @@ final class PopupModel: ObservableObject {
                     self.quickSubmit()
                 }
             }
+            if self.selectedSeconds > 0 {
+                self.selectedSeconds -= 1
+                if self.selectedSeconds == 0 {
+                    self.fetchSelectedCode(force: true)
+                }
+            }
         }
     }
 
@@ -94,6 +105,13 @@ final class PopupModel: ObservableObject {
             DispatchQueue.main.async {
                 self.accounts = results
                 if self.selected >= results.count { self.selected = 0 }
+                if results.isEmpty {
+                    self.selectedCode = ""
+                    self.selectedCodeId = ""
+                    self.selectedSeconds = 0
+                } else {
+                    self.fetchSelectedCode()
+                }
             }
         }
     }
@@ -101,6 +119,30 @@ final class PopupModel: ObservableObject {
     func move(_ delta: Int) {
         guard !accounts.isEmpty else { return }
         selected = min(max(selected + delta, 0), accounts.count - 1)
+    }
+
+    /// Fetch the selected account's live code for display in its row.
+    /// Skips the round trip when the code on screen already belongs to the
+    /// selected account and has not rolled over (the tick forces a refetch
+    /// at 0).
+    func fetchSelectedCode(force: Bool = false) {
+        guard unlocked, accounts.indices.contains(selected) else { return }
+        let account = accounts[selected]
+        if !force, account.id == selectedCodeId, !selectedCode.isEmpty { return }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let resp = self.client.displayCode(for: account)
+            DispatchQueue.main.async {
+                // Drop stale answers if the selection moved meanwhile.
+                guard self.accounts.indices.contains(self.selected),
+                      self.accounts[self.selected].id == account.id else { return }
+                if let resp {
+                    self.selectedCode = resp.code
+                    self.selectedSeconds = resp.seconds_remaining
+                    self.selectedCodeId = account.id
+                }
+            }
+        }
     }
 
     func chooseSelected() {
@@ -186,6 +228,9 @@ final class PopupModel: ObservableObject {
     func onShown() {
         if mode == .quick, !quickInput.isEmpty {
             quickSubmit()
+        }
+        if mode == .accounts {
+            fetchSelectedCode(force: true)
         }
     }
 
@@ -349,10 +394,17 @@ struct ContentView: View {
                         .foregroundStyle(index == model.selected ? .white.opacity(0.85) : .secondary)
                         .lineLimit(1)
                     Spacer()
-                    if let secs = account.seconds_remaining {
+                    if index == model.selected, !model.selectedCode.isEmpty {
+                        Text(model.selectedCode)
+                            .font(.system(size: 17, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                        Text("\(model.selectedSeconds)s")
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.85))
+                    } else if let secs = account.seconds_remaining {
                         Text("\(secs)s")
                             .font(.system(size: 12.5, design: .monospaced))
-                            .foregroundStyle(index == model.selected ? .white.opacity(0.85) : .secondary)
+                            .foregroundStyle(.secondary)
                     }
                     if index == model.selected {
                         Button { model.openEdit(account) } label: {
@@ -697,7 +749,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if TestEnv.get("KEYPOP_SELFTEST") == "1" {
             // Paste-routing check: put text on the pasteboard and fire the
             // same paste action the Edit menu's Cmd+V sends; the focused
-            // search field must receive it (regression test for the
+            // field must receive it (regression test for the
             // missing-main-menu bug).
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
                 NSPasteboard.general.clearContents()
@@ -706,18 +758,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.dbg("paste-test fired")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { [weak self] in
-                Self.dbg("paste-test query=\(self?.model.query ?? "<nil>")")
+                // The popup now opens on Quick code by default, so the
+                // pasted text must land in the quick field.
+                Self.dbg("paste-test quick=\(self?.model.quickInput ?? "<nil>") query=\(self?.model.query ?? "<nil>")")
+                self?.model.quickInput = ""
                 self?.model.query = ""
+                // Switch to Accounts for the list capture; the selected
+                // row must show its live code.
+                self?.model.mode = .accounts
+                self?.model.fetchSelectedCode(force: true)
             }
-            // Capture three screens: accounts list, quick mode with a live
-            // code, and the add-account form.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            // Capture three screens: accounts list (selected row shows its
+            // live code), quick mode with a live code, and the add form.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
+                Self.dbg("accounts-capture selectedCode=\(self?.model.selectedCode ?? "<nil>")")
                 self?.captureSelftest("/tmp/keypop-selftest.png")
                 self?.captureWindowComposited("/tmp/keypop-window.png")
                 self?.model.mode = .quick
                 self?.model.quickInput = "JBSWY3DPEHPK3PXP"
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.2) { [weak self] in
                 self?.fitPanel()
                 self?.captureSelftest("/tmp/keypop-selftest-quick.png")
                 self?.captureWindowComposited("/tmp/keypop-window-quick.png")
@@ -726,7 +786,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.model.formIssuer = "GitHub"
                 self?.model.formAccount = "kien@example.com"
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7.2) { [weak self] in
                 self?.fitPanel()
                 self?.captureSelftest("/tmp/keypop-selftest-form.png")
                 Self.dbg("selftest sequence done")
@@ -787,6 +847,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showPopup() {
+        // The shortcut always lands on Quick code (Kien's default flow);
+        // the Accounts list is one click away on the mode bar. Any form or
+        // delete confirmation left open when the popup hid is discarded;
+        // the quick input itself is kept, so a restored session still
+        // shows its code.
+        model.mode = .quick
+        model.showingForm = false
+        model.confirmDelete = nil
         fitPanel()
         positionPanel()
         model.query = ""
