@@ -574,8 +574,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
 
+    /// Cmd+V / Cmd+C / Cmd+X / Cmd+A reach text fields through the main
+    /// menu's key equivalents. This app is built without a storyboard, so
+    /// without an explicit Edit menu the shortcuts never fire and only the
+    /// right-click menu can paste. Install a minimal menu at launch.
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(NSMenuItem(title: "Quit KeyPop",
+                                   action: #selector(NSApplication.terminate(_:)),
+                                   keyEquivalent: "q"))
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(NSMenuItem(title: "Undo",
+                                    action: Selector(("undo:")), keyEquivalent: "z"))
+        editMenu.addItem(NSMenuItem(title: "Cut",
+                                    action: #selector(NSText.cut(_:)), keyEquivalent: "x"))
+        editMenu.addItem(NSMenuItem(title: "Copy",
+                                    action: #selector(NSText.copy(_:)), keyEquivalent: "c"))
+        editMenu.addItem(NSMenuItem(title: "Paste",
+                                    action: #selector(NSText.paste(_:)), keyEquivalent: "v"))
+        editMenu.addItem(NSMenuItem(title: "Select All",
+                                    action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+        Self.dbg("main menu installed items=\(mainMenu.items.count)")
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        installMainMenu()
 
         panel = KeyPanel(
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 120),
@@ -636,6 +671,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if TestEnv.get("KEYPOP_SELFTEST") == "1" {
+            // Paste-routing check: put text on the pasteboard and fire the
+            // same paste action the Edit menu's Cmd+V sends; the focused
+            // search field must receive it (regression test for the
+            // missing-main-menu bug).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString("github", forType: .string)
+                NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                Self.dbg("paste-test fired")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.3) { [weak self] in
+                Self.dbg("paste-test query=\(self?.model.query ?? "<nil>")")
+                self?.model.query = ""
+            }
             // Capture three screens: accounts list, quick mode with a live
             // code, and the add-account form.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
