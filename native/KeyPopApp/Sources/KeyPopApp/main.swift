@@ -23,6 +23,8 @@ enum TestEnv {
 // MARK: - Model
 
 final class PopupModel: ObservableObject {
+    enum Mode { case accounts, quick }
+
     @Published var query: String = "" { didSet { refresh() } }
     @Published var accounts: [KPAccount] = []
     @Published var selected: Int = 0
@@ -30,9 +32,41 @@ final class PopupModel: ObservableObject {
     @Published var passwordInput: String = ""
     @Published var unlockError: String = ""
     @Published var flash: String = ""
+    @Published var mode: Mode = .accounts
+
+    // Quick mode: paste a secret, get a code. The pasted secret lives ONLY
+    // in this model's memory — never on disk — and survives hide/show for
+    // as long as the app stays resident. Clear wipes it.
+    @Published var quickInput: String = "" { didSet { quickSubmit() } }
+    @Published var quickCode: String = ""
+    @Published var quickLabel: String = ""
+    @Published var quickError: String = ""
+    @Published var quickSeconds: Int = 0
+
+    // Add / edit form (accounts mode).
+    @Published var showingForm: Bool = false
+    @Published var formId: String? = nil
+    @Published var formIssuer: String = ""
+    @Published var formAccount: String = ""
+    @Published var formSecret: String = ""
+    @Published var formError: String = ""
+    @Published var confirmDelete: KPAccount? = nil
 
     let client = KeyPopClient()
     var onHide: (() -> Void)?
+    private var tickTimer: Timer?
+
+    init() {
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] in
+            guard let self else { return }
+            if self.quickSeconds > 0 {
+                self.quickSeconds -= 1
+                if self.quickSeconds == 0, !self.quickInput.isEmpty {
+                    self.quickSubmit()
+                }
+            }
+        }
+    }
 
     func tryUnlock() {
         let pw = passwordInput
@@ -82,16 +116,126 @@ final class PopupModel: ObservableObject {
                 if let resp {
                     self.flash = "Copied \(resp.code) — \(resp.issuer)"
                     // The Rust side already put the code on the pasteboard.
-                    // Clear it after 20s if it is still the same code.
-                    let code = resp.code
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
-                        if NSPasteboard.general.string(forType: .string) == code {
-                            NSPasteboard.general.clearContents()
-                        }
-                    }
+                    Self.clearClipboardLater(code: resp.code)
                 }
                 self.onHide?()
             }
+        }
+    }
+
+    static func clearClipboardLater(code: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+            if NSPasteboard.general.string(forType: .string) == code {
+                NSPasteboard.general.clearContents()
+            }
+        }
+    }
+
+    // MARK: Quick mode
+
+    func quickSubmit() {
+        let input = quickInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard unlocked, !input.isEmpty else {
+            quickCode = ""
+            quickLabel = ""
+            quickError = ""
+            quickSeconds = 0
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let (resp, err) = self.client.peek(input: input)
+            DispatchQueue.main.async {
+                // Ignore stale answers if the field changed meanwhile.
+                guard self.quickInput.trimmingCharacters(in: .whitespacesAndNewlines) == input else { return }
+                if let resp {
+                    self.quickCode = resp.code
+                    self.quickSeconds = resp.seconds_remaining
+                    self.quickError = ""
+                    self.quickLabel = resp.issuer.isEmpty
+                        ? resp.account
+                        : (resp.account.isEmpty ? resp.issuer : "\(resp.issuer) · \(resp.account)")
+                } else {
+                    self.quickCode = ""
+                    self.quickLabel = ""
+                    self.quickSeconds = 0
+                    self.quickError = err ?? "invalid secret"
+                }
+            }
+        }
+    }
+
+    func quickCopy() {
+        guard !quickCode.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(quickCode, forType: .string)
+        Self.clearClipboardLater(code: quickCode)
+        flash = "Copied \(quickCode)"
+    }
+
+    func quickClear() {
+        quickInput = "" // didSet clears code/label/error via quickSubmit
+        quickCode = ""
+        quickLabel = ""
+        quickError = ""
+        quickSeconds = 0
+    }
+
+    /// Called when the popup is shown again: a restored quick session must
+    /// display the code for the CURRENT window, not a stale one.
+    func onShown() {
+        if mode == .quick, !quickInput.isEmpty {
+            quickSubmit()
+        }
+    }
+
+    // MARK: Add / edit / delete
+
+    func openAdd() {
+        formId = nil
+        formIssuer = ""
+        formAccount = ""
+        formSecret = ""
+        formError = ""
+        showingForm = true
+    }
+
+    func openEdit(_ account: KPAccount) {
+        formId = account.id
+        formIssuer = account.issuer
+        formAccount = account.account
+        formSecret = ""
+        formError = ""
+        showingForm = true
+    }
+
+    func submitForm() {
+        let id = formId
+        let issuer = formIssuer
+        let account = formAccount
+        let secret = formSecret
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let err = self.client.save(id: id, issuer: issuer, account: account, secret: secret)
+            DispatchQueue.main.async {
+                if let err {
+                    self.formError = err
+                } else {
+                    self.showingForm = false
+                    self.formSecret = ""
+                    self.refresh()
+                }
+            }
+        }
+    }
+
+    func deleteConfirmed() {
+        guard let target = confirmDelete else { return }
+        confirmDelete = nil
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            _ = self.client.remove(id: target.id)
+            DispatchQueue.main.async { self.refresh() }
         }
     }
 }
@@ -105,12 +249,23 @@ struct ContentView: View {
     var body: some View {
         VStack(spacing: 0) {
             if model.unlocked {
-                searchField
-                if !model.accounts.isEmpty {
-                    Divider().opacity(0.35).padding(.horizontal, 14)
-                    rows
+                if model.showingForm {
+                    formView
+                } else {
+                    modeBar
+                    if model.mode == .accounts {
+                        searchField
+                        if let target = model.confirmDelete {
+                            deleteBar(target)
+                        } else if !model.accounts.isEmpty {
+                            Divider().opacity(0.35).padding(.horizontal, 14)
+                            rows
+                        }
+                    } else {
+                        quickView
+                    }
+                    footer
                 }
-                footer
             } else {
                 unlockView
             }
@@ -120,6 +275,45 @@ struct ContentView: View {
         .onKeyPress(.upArrow) { model.move(-1); return .handled }
         .onKeyPress(.downArrow) { model.move(1); return .handled }
         .onKeyPress(.escape) { model.onHide?(); return .handled }
+    }
+
+    private var modeBar: some View {
+        HStack(spacing: 6) {
+            modePill("Accounts", icon: "key.fill", active: model.mode == .accounts) {
+                model.mode = .accounts
+            }
+            modePill("Quick code", icon: "bolt.fill", active: model.mode == .quick) {
+                model.mode = .quick
+            }
+            Spacer()
+            if model.mode == .accounts {
+                Button { model.openAdd() } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Add account")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    private func modePill(_ title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
+                Text(title).font(.system(size: 12.5, weight: .semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule().fill(active ? Color(nsColor: .selectedContentBackgroundColor) : Color.primary.opacity(0.08))
+            )
+            .foregroundStyle(active ? .white : .secondary)
+        }
+        .buttonStyle(.plain)
     }
 
     private var searchField: some View {
@@ -160,6 +354,20 @@ struct ContentView: View {
                             .font(.system(size: 12.5, design: .monospaced))
                             .foregroundStyle(index == model.selected ? .white.opacity(0.85) : .secondary)
                     }
+                    if index == model.selected {
+                        Button { model.openEdit(account) } label: {
+                            Image(systemName: "pencil").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .help("Edit")
+                        Button { model.confirmDelete = account } label: {
+                            Image(systemName: "trash").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .help("Delete")
+                    }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 7)
@@ -184,10 +392,134 @@ struct ContentView: View {
         .padding(.bottom, 2)
     }
 
+    private func deleteBar(_ target: KPAccount) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("Delete \(target.issuer) — \(target.account)?")
+                .font(.system(size: 13))
+                .lineLimit(1)
+            Spacer()
+            Button("Delete") { model.deleteConfirmed() }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+            Button("Cancel") { model.confirmDelete = nil }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private var quickView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("Paste secret key or otpauth:// link", text: $model.quickInput)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 15))
+                    .focused($inputFocused)
+                    .onSubmit { model.quickCopy(); model.onHide?() }
+                if !model.quickInput.isEmpty {
+                    Button { model.quickClear() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear")
+                }
+            }
+            if !model.quickError.isEmpty {
+                Text(model.quickError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+            } else if !model.quickCode.isEmpty {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(model.quickCode)
+                        .font(.system(size: 34, weight: .semibold, design: .monospaced))
+                        .tracking(2)
+                    Text("\(model.quickSeconds)s")
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button { model.quickCopy() } label: {
+                        Label("Copy", systemImage: "doc.on.doc")
+                            .font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    Button { model.quickClear() } label: {
+                        Text("Clear").font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if !model.quickLabel.isEmpty {
+                    Text(model.quickLabel)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                }
+                Text("Not saved — kept in memory until you clear it or quit KeyPop.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private var formView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: model.formId == nil ? "plus.circle" : "pencil.circle")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.secondary)
+                Text(model.formId == nil ? "Add account" : "Edit account")
+                    .font(.system(size: 16, weight: .semibold))
+            }
+            TextField("Issuer (e.g. GitHub)", text: $model.formIssuer)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 14))
+                .focused($inputFocused)
+            TextField("Account (e.g. you@mail.com)", text: $model.formAccount)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 14))
+            TextField(model.formId == nil ? "Secret key or otpauth:// link" : "New secret (blank = keep current)", text: $model.formSecret)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 14))
+            if !model.formError.isEmpty {
+                Text(model.formError)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    model.showingForm = false
+                    model.formSecret = ""
+                }
+                .buttonStyle(.bordered)
+                Button("Save") { model.submitForm() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+    }
+
     private var footer: some View {
         HStack(spacing: 12) {
-            Text("↑↓ navigate").foregroundStyle(.tertiary)
-            Text("↵ copy code").foregroundStyle(.tertiary)
+            if model.mode == .accounts {
+                Text("↑↓ navigate").foregroundStyle(.tertiary)
+                Text("↵ copy code").foregroundStyle(.tertiary)
+            } else {
+                Text("paste a secret — code appears instantly").foregroundStyle(.tertiary)
+                Text("↵ copy + close").foregroundStyle(.tertiary)
+            }
             Text("esc close").foregroundStyle(.tertiary)
             Spacer()
             Text("KeyPop").foregroundStyle(.tertiary)
@@ -304,17 +636,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if TestEnv.get("KEYPOP_SELFTEST") == "1" {
+            // Capture three screens: accounts list, quick mode with a live
+            // code, and the add-account form.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                guard let self, let view = self.panel.contentView,
-                      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-                else { return }
-                view.cacheDisplay(in: view.bounds, to: rep)
-                if let data = rep.representation(using: .png, properties: [:]) {
-                    try? data.write(to: URL(fileURLWithPath: "/tmp/keypop-selftest.png"))
-                }
-                Self.dbg("selftest captured bounds=\(view.bounds)")
+                self?.captureSelftest("/tmp/keypop-selftest.png")
+                self?.model.mode = .quick
+                self?.model.quickInput = "JBSWY3DPEHPK3PXP"
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+                self?.fitPanel()
+                self?.captureSelftest("/tmp/keypop-selftest-quick.png")
+                self?.model.mode = .accounts
+                self?.model.openAdd()
+                self?.model.formIssuer = "GitHub"
+                self?.model.formAccount = "kien@example.com"
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) { [weak self] in
+                self?.fitPanel()
+                self?.captureSelftest("/tmp/keypop-selftest-form.png")
+                Self.dbg("selftest sequence done")
             }
         }
+    }
+
+    private func captureSelftest(_ path: String) {
+        guard let view = panel.contentView,
+              let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        if let data = rep.representation(using: .png, properties: [:]) {
+            try? data.write(to: URL(fileURLWithPath: path))
+        }
+        Self.dbg("selftest captured \(path) bounds=\(view.bounds)")
     }
 
     @objc private func windowResignedKey() {
@@ -350,6 +703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.flash = ""
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
+        model.onShown()
         Self.dbg("showPopup frame=\(panel.frame) visible=\(panel.isVisible) key=\(panel.isKeyWindow) unlocked=\(model.unlocked) accounts=\(model.accounts.count)")
         // Refit after SwiftUI lays out the (possibly changed) content.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in

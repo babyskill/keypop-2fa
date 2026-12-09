@@ -122,6 +122,13 @@ impl Vault {
     pub fn find(&self, id: &str) -> Option<&Account> {
         self.accounts.iter().find(|a| a.id == id)
     }
+
+    /// Remove an account by id. Returns true when one was removed.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.accounts.len();
+        self.accounts.retain(|a| a.id != id);
+        self.accounts.len() != before
+    }
 }
 
 impl Drop for Vault {

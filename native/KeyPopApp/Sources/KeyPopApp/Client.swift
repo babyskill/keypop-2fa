@@ -16,6 +16,12 @@ struct CodeResponse: Codable {
     let seconds_remaining: Int
     let copied: Bool
 }
+struct PeekResponse: Codable {
+    let code: String
+    let issuer: String
+    let account: String
+    let seconds_remaining: Int
+}
 
 /// Talks to a resident `keypop serve` process (JSON lines over pipes).
 /// The vault is unlocked once inside that Rust process — Argon2 does not
@@ -110,5 +116,34 @@ final class KeyPopClient {
               let data = try? JSONSerialization.data(withJSONObject: resp)
         else { return nil }
         return try? JSONDecoder().decode(CodeResponse.self, from: data)
+    }
+
+    /// Create or update an account. Empty secret on update keeps the old one.
+    /// Returns an error message, or nil on success.
+    func save(id: String?, issuer: String, account: String, secret: String) -> String? {
+        var req: [String: Any] = ["cmd": "save", "issuer": issuer, "account": account, "secret": secret]
+        if let id { req["id"] = id }
+        guard let resp = request(req) else { return "server not responding" }
+        if resp["ok"] as? Bool == true { return nil }
+        return (resp["error"] as? String) ?? "save failed"
+    }
+
+    /// Delete an account by id. Returns an error message, or nil on success.
+    func remove(id: String) -> String? {
+        guard let resp = request(["cmd": "remove", "id": id]) else { return "server not responding" }
+        if resp["ok"] as? Bool == true { return nil }
+        return (resp["error"] as? String) ?? "delete failed"
+    }
+
+    /// Quick mode: code for a pasted secret / otpauth URI. Nothing is saved.
+    func peek(input: String) -> (PeekResponse?, String?) {
+        guard let resp = request(["cmd": "peek", "input": input]) else {
+            return (nil, "server not responding")
+        }
+        if let err = resp["error"] as? String { return (nil, err) }
+        guard let data = try? JSONSerialization.data(withJSONObject: resp),
+              let decoded = try? JSONDecoder().decode(PeekResponse.self, from: data)
+        else { return (nil, "bad response") }
+        return (decoded, nil)
     }
 }

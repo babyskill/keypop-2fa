@@ -203,7 +203,7 @@ fn cmd_code(args: &[String]) -> Result<(), String> {
 /// Secrets never leave this process; answers contain metadata + codes only.
 fn cmd_serve() -> Result<(), String> {
     use std::io::BufRead;
-    let vault = open_vault()?;
+    let mut vault = open_vault()?;
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -214,14 +214,14 @@ fn cmd_serve() -> Result<(), String> {
         let req: serde_json::Value =
             serde_json::from_str(&line).unwrap_or(serde_json::Value::Null);
         let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-        let answer = serve_one(&vault, cmd, &req);
+        let answer = serve_one(&mut vault, cmd, &req);
         let _ = writeln!(stdout, "{answer}");
         let _ = stdout.flush();
     }
     Ok(())
 }
 
-fn serve_one(vault: &Vault, cmd: &str, req: &serde_json::Value) -> serde_json::Value {
+fn serve_one(vault: &mut Vault, cmd: &str, req: &serde_json::Value) -> serde_json::Value {
     match cmd {
         "ping" => serde_json::json!({ "ok": true }),
         "list" => {
@@ -263,7 +263,106 @@ fn serve_one(vault: &Vault, cmd: &str, req: &serde_json::Value) -> serde_json::V
                 None => serde_json::json!({ "error": "unknown account id" }),
             }
         }
+        "save" => serve_save(vault, req),
+        "remove" => {
+            let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if vault.remove(id) {
+                match vault.save() {
+                    Ok(()) => {
+                        audit("popup-native", id, "account-removed");
+                        serde_json::json!({ "ok": true })
+                    }
+                    Err(e) => serde_json::json!({ "error": e }),
+                }
+            } else {
+                serde_json::json!({ "error": "unknown account id" })
+            }
+        }
+        "peek" => {
+            // Quick mode: generate a code for a pasted secret / otpauth URI
+            // WITHOUT saving anything. Nothing is written to disk or history.
+            let input = req.get("input").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let parsed = if input.starts_with("otpauth://") {
+                otpauth::parse_otpauth(input)
+            } else {
+                Ok(Account::new("", "", input))
+            };
+            match parsed {
+                Ok(account) => match account.current_code(now()) {
+                    Ok((code, remaining)) => serde_json::json!({
+                        "code": code,
+                        "issuer": account.issuer,
+                        "account": account.account,
+                        "seconds_remaining": remaining
+                    }),
+                    Err(e) => serde_json::json!({ "error": e }),
+                },
+                Err(e) => serde_json::json!({ "error": e }),
+            }
+        }
         _ => serde_json::json!({ "error": format!("unknown cmd {cmd}") }),
+    }
+}
+
+/// {"cmd":"save","id":null|"existing-id","issuer":"...","account":"...",
+///  "secret":"..."} — create or update an account and persist the vault.
+/// On update, an empty secret keeps the stored one. The secret field may
+/// also hold a full otpauth:// URI (issuer/account are taken from it).
+fn serve_save(vault: &mut Vault, req: &serde_json::Value) -> serde_json::Value {
+    let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let issuer = req.get("issuer").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let account_name = req.get("account").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let secret = req.get("secret").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    let mut account = if !id.is_empty() {
+        match vault.find(id) {
+            Some(existing) => existing.clone(),
+            None => return serde_json::json!({ "error": "unknown account id" }),
+        }
+    } else if secret.starts_with("otpauth://") {
+        match otpauth::parse_otpauth(secret) {
+            Ok(a) => a,
+            Err(e) => return serde_json::json!({ "error": e }),
+        }
+    } else {
+        Account::new(issuer, account_name, secret)
+    };
+
+    if !id.is_empty() {
+        if !issuer.is_empty() {
+            account.issuer = issuer.to_string();
+        }
+        if !account_name.is_empty() {
+            account.account = account_name.to_string();
+        }
+        if secret.starts_with("otpauth://") {
+            match otpauth::parse_otpauth(secret) {
+                Ok(parsed) => {
+                    account.secret_base32 = parsed.secret_base32;
+                    account.digits = parsed.digits;
+                    account.period = parsed.period;
+                    account.algorithm = parsed.algorithm;
+                }
+                Err(e) => return serde_json::json!({ "error": e }),
+            }
+        } else if !secret.is_empty() {
+            account.secret_base32 = keypop_core::normalize_secret(secret);
+        }
+    }
+    if account.issuer.is_empty() || account.account.is_empty() {
+        return serde_json::json!({ "error": "issuer and account are required" });
+    }
+    // Validate the secret before persisting anything.
+    if let Err(e) = account.current_code(now()) {
+        return serde_json::json!({ "error": format!("invalid secret: {e}") });
+    }
+    let saved_id = vault.upsert(account.clone());
+    match vault.save() {
+        Ok(()) => {
+            audit("popup-native", &saved_id, "account-saved");
+            serde_json::json!({ "ok": true, "id": saved_id, "issuer": account.issuer, "account": account.account })
+        }
+        Err(e) => serde_json::json!({ "error": e }),
     }
 }
 
