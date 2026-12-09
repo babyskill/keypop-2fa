@@ -639,8 +639,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         glass.layer?.borderWidth = 0.75
         glass.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
 
+        // Rounded-corner clipping must happen on a plain container layer:
+        // NSVisualEffectView's own layer mask rounds the material but does
+        // NOT clip subviews, so the hosting view's square (white) corners
+        // poked out past the rounded card on screen. Clip at the container
+        // and again on the hosting layer, and keep both backgrounds clear.
+        let container = NSView()
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 22
+        container.layer?.masksToBounds = true
+        container.layer?.backgroundColor = NSColor.clear.cgColor
+
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(glass)
+        NSLayoutConstraint.activate([
+            glass.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            glass.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            glass.topAnchor.constraint(equalTo: container.topAnchor),
+            glass.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+
         let hosting = NSHostingView(rootView: ContentView(model: model))
         hosting.translatesAutoresizingMaskIntoConstraints = false
+        hosting.wantsLayer = true
+        hosting.layer?.cornerRadius = 22
+        hosting.layer?.masksToBounds = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
         glass.addSubview(hosting)
         NSLayoutConstraint.activate([
             hosting.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
@@ -648,7 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hosting.topAnchor.constraint(equalTo: glass.topAnchor),
             hosting.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
         ])
-        panel.contentView = glass
+        panel.contentView = container
 
         model.onHide = { [weak self] in self?.hidePopup() }
         NotificationCenter.default.addObserver(
@@ -689,12 +713,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // code, and the add-account form.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                 self?.captureSelftest("/tmp/keypop-selftest.png")
+                self?.captureWindowComposited("/tmp/keypop-window.png")
                 self?.model.mode = .quick
                 self?.model.quickInput = "JBSWY3DPEHPK3PXP"
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
                 self?.fitPanel()
                 self?.captureSelftest("/tmp/keypop-selftest-quick.png")
+                self?.captureWindowComposited("/tmp/keypop-window-quick.png")
                 self?.model.mode = .accounts
                 self?.model.openAdd()
                 self?.model.formIssuer = "GitHub"
@@ -706,6 +732,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Self.dbg("selftest sequence done")
             }
         }
+    }
+
+    /// Capture the window as the window server composites it on screen
+    /// (unlike cacheDisplay, this shows layer-clipping defects such as
+    /// square corners poking out of the rounded card).
+    private func captureWindowComposited(_ path: String) {
+        let wid = CGWindowID(panel.windowNumber)
+        guard wid != 0,
+              let img = CGWindowListCreateImage(.null, .optionIncludingWindow, wid, [.boundsIgnoreFraming])
+        else { return }
+        let rep = NSBitmapImageRep(cgImage: img)
+        if let data = rep.representation(using: .png, properties: [:]) {
+            try? data.write(to: URL(fileURLWithPath: path))
+        }
+        Self.dbg("window captured \(path) size=\(img.width)x\(img.height)")
     }
 
     private func captureSelftest(_ path: String) {
