@@ -57,7 +57,7 @@ final class PopupModel: ObservableObject {
     private var tickTimer: Timer?
 
     init() {
-        tickTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] in
+        tickTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             if self.quickSeconds > 0 {
                 self.quickSeconds -= 1
