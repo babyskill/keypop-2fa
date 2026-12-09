@@ -56,6 +56,20 @@ cargo run -p keypop-cli -- list
 - Mở lên: 1 ô input, danh sách gợi ý xếp theo frecency, gõ để lọc, ↑/↓ chọn, **Enter = copy mã + đóng**, Esc = đóng.
 - Popup không hiện secret, chỉ hiện `issuer • account • ●●● ●●●` cho tới khi chọn xong mới copy mã.
 
+## Đồng bộ qua iCloud
+
+```bash
+keypop sync icloud   # bật: vault chuyển vào iCloud Drive/KeyPop/
+keypop sync status   # xem trạng thái + đường dẫn vault đang dùng
+keypop sync off      # tắt: chép vault từ iCloud về máy (bản local cũ được sao lưu riêng)
+```
+
+- Chỉ file vault **đã mã hoá** nằm trên iCloud — Apple không bao giờ thấy secret hay mật khẩu. Mọi máy dùng chung một mật khẩu chính.
+- Hai máy sửa cùng lúc không mất dữ liệu: mỗi lần ghi, KeyPop hợp nhất theo từng tài khoản (bản sửa mới nhất thắng), account đã xoá có "bia mộ" (tombstone) nên máy cũ không làm nó sống lại.
+- App đang chạy tự nạp lại khi máy khác vừa ghi — mở popup lên là thấy tài khoản mới.
+- Lịch sử dùng (frecency) và audit log ở yên trên từng máy, không đồng bộ.
+- Lưu ý: nếu iCloud bật "Optimize Mac Storage", file có thể bị đẩy lên mây hoàn toàn — máy đang offline sẽ không mở được vault cho tới khi có mạng để tải về.
+
 ## MCP
 
 Xem `docs/MCP.md`. Tóm tắt: đăng ký `keypop-mcp` như stdio server, Muse sẽ có tools:
@@ -75,5 +89,6 @@ Xem `docs/MCP.md`. Tóm tắt: đăng ký `keypop-mcp` như stdio server, Muse s
 - [x] CLI add/list/code/recent/import otpauth
 - [x] MCP server stdio, test được bằng JSON-RPC thô (xem `examples/mcp_smoke.sh`)
 - [x] GUI popup egui + global hotkey (code xong, `scripts/install-mac.sh` để build/cài trên Mac — cần chạy thử trên máy Mac thật)
+- [x] Đồng bộ vault qua iCloud Drive (`keypop sync icloud`) — merge theo từng tài khoản + tombstone chống hồi sinh, có unit test và test tích hợp hai máy
 - [ ] Lưu master key vào macOS Keychain để MCP không cần mật khẩu trong file cấu hình
 - [ ] Import hàng loạt từ Google Sheet cũ (`2fa-sheet-tool`) và từ file export Aegis / 2FAS

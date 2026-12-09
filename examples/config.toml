@@ -1,5 +1,7 @@
 # ~/.keypop/config.toml — copy and edit
 hotkey = "cmd+k"
+# Đồng bộ vault (đã mã hoá) qua iCloud Drive: sync = "icloud" — hoặc chạy `keypop sync icloud`
+# sync = "off"
 # hotkey = "shift+k"
 # hotkey = "cmd+shift+k"
 copy_on_enter = true

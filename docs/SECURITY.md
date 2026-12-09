@@ -15,7 +15,15 @@ Secret TOTP của các tài khoản. Mất secret = kẻ tấn công tự sinh m
 3. **Clipboard** giữ mã sau khi copy — các app khác trên máy đọc được clipboard. Popup có tuỳ chọn tự xoá clipboard sau 20 giây (bật mặc định trong config mẫu ở Pha 1).
 4. **Agent được cấp MCP** đồng nghĩa agent lấy được mã của mọi tài khoản trong vault khi vault đang mở. Chỉ đăng ký MCP server này cho client mà bạn tin, và xem audit log định kỳ.
 
+## Đồng bộ iCloud (tuỳ chọn, tắt mặc định)
+
+- Bật bằng `keypop sync icloud`: file vault chuyển vào iCloud Drive. Thứ duy nhất rời khỏi máy là **bản mã hoá** (Argon2id + XChaCha20-Poly1305) — iCloud không có mật khẩu, không có khoá, không giải được gì. Đây là đồng bộ file mù, không phải "đồng bộ tiện lợi" kiểu gửi secret lên server.
+- Mọi máy đồng bộ phải dùng **chung một mật khẩu chính** — máy nào đặt mật khẩu khác sẽ không mở được vault (AEAD từ chối).
+- Hợp nhất khi hai máy ghi lệch nhau: theo từng tài khoản, bản có `updated_at` mới nhất thắng; lần xoá được ghi tombstone trong payload mã hoá (giữ 90 ngày) để máy cũ không hồi sinh tài khoản đã xoá. Tắt sync (`keypop sync off`) luôn chép bản iCloud — bản đang sống — về máy, bản local cũ được sao lưu thành `vault.local-backup.enc` thay vì âm thầm quay lại dữ liệu cũ.
+- History và audit log **không** đồng bộ: chúng ở yên trên từng máy.
+- Đánh đổi: vault thừa hưởng rủi ro của tài khoản iCloud ở mức file mã hoá (kẻ có file vẫn phải brute-force mật khẩu chính qua Argon2id), và phụ thuộc iCloud Drive còn hoạt động/tải được file về.
+
 ## Việc cố ý không làm
 - Không gửi secret/mã qua mạng trong mọi trường hợp. MCP chạy stdio tại chỗ.
-- Không "đồng bộ tiện lợi" lên cloud.
+- Không đồng bộ dạng "tiện lợi" nào khác ngoài file vault đã mã hoá qua iCloud Drive ở trên.
 - Không có cơ chế khôi phục mật khẩu chính — quên mật khẩu = vault mất, phải đặt lại 2FA ở từng dịch vụ (điện thoại vẫn giữ bản sao dự phòng vì lý do này).

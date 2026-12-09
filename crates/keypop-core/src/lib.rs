@@ -4,11 +4,12 @@
 pub mod history;
 pub mod otp;
 pub mod otpauth;
+pub mod paths;
 pub mod vault;
 
 pub use history::{History, HistoryEntry};
 pub use otp::{totp_at, Algorithm, OtpAccount};
-pub use vault::Vault;
+pub use vault::{Tombstone, Vault};
 
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +29,11 @@ pub struct Account {
     pub algorithm: Algorithm,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Last modification time (unix seconds). Drives the iCloud sync
+    /// merge: per account, the newest version wins. 0 in vaults written
+    /// before sync existed.
+    #[serde(default)]
+    pub updated_at: u64,
 }
 
 fn default_digits() -> u32 {
@@ -48,6 +54,7 @@ impl Account {
             period: default_period(),
             algorithm: Algorithm::Sha1,
             tags: Vec::new(),
+            updated_at: 0,
         }
     }
 

@@ -11,14 +11,13 @@ fn now() -> u64 {
 }
 
 fn home_dir() -> PathBuf {
-    PathBuf::from(std::env::var("KEYPOP_HOME").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        format!("{home}/.keypop")
-    }))
+    keypop_core::paths::keypop_home()
 }
 
+/// Resolved by keypop-core: with `sync = "icloud"` in config.toml this is
+/// the vault inside iCloud Drive; otherwise `~/.keypop/vault.enc`.
 fn vault_path() -> PathBuf {
-    home_dir().join("vault.enc")
+    keypop_core::paths::vault_path()
 }
 fn history_path() -> PathBuf {
     home_dir().join("history.json")
@@ -88,9 +87,10 @@ fn main() {
         "code" => cmd_code(rest),
         "recent" => cmd_recent(rest),
         "import" => cmd_import(rest),
+        "sync" => cmd_sync(rest),
         _ => {
             eprintln!(
-                "keypop — light Rust 2FA\n\nUSAGE:\n  keypop init\n  keypop add --issuer GitHub --account you@mail --secret BASE32\n  keypop add --uri 'otpauth://totp/...'\n  keypop list\n  keypop code <query>     fuzzy search, prints + copies the code\n  keypop recent [--limit 5]\n  keypop import <otpauth-uris.txt>"
+                "keypop — light Rust 2FA\n\nUSAGE:\n  keypop init\n  keypop add --issuer GitHub --account you@mail --secret BASE32\n  keypop add --uri 'otpauth://totp/...'\n  keypop list\n  keypop code <query>     fuzzy search, prints + copies the code\n  keypop recent [--limit 5]\n  keypop import <otpauth-uris.txt>\n  keypop sync status|icloud|off   iCloud Drive sync of the encrypted vault"
             );
             Ok(())
         }
@@ -110,7 +110,7 @@ fn cmd_init() -> Result<(), String> {
 
 fn cmd_add(args: &[String]) -> Result<(), String> {
     let mut vault = open_vault()?;
-    let account = if let Some(uri) = arg_value(args, "--uri") {
+    let mut account = if let Some(uri) = arg_value(args, "--uri") {
         otpauth::parse_otpauth(&uri)?
     } else {
         let issuer = arg_value(args, "--issuer").ok_or("--issuer required")?;
@@ -118,6 +118,7 @@ fn cmd_add(args: &[String]) -> Result<(), String> {
         let secret = arg_value(args, "--secret").ok_or("--secret required")?;
         Account::new(&issuer, &account, &secret)
     };
+    account.updated_at = now();
     let id = vault.upsert(account);
     vault.save()?;
     println!("saved: {id}");
@@ -214,6 +215,8 @@ fn cmd_serve() -> Result<(), String> {
         let req: serde_json::Value =
             serde_json::from_str(&line).unwrap_or(serde_json::Value::Null);
         let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        // iCloud sync: pick up writes from other machines before answering.
+        vault.reload_if_changed();
         let answer = serve_one(&mut vault, cmd, &req);
         let _ = writeln!(stdout, "{answer}");
         let _ = stdout.flush();
@@ -279,7 +282,7 @@ fn serve_one(vault: &mut Vault, cmd: &str, req: &serde_json::Value) -> serde_jso
         "save" => serve_save(vault, req),
         "remove" => {
             let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            if vault.remove(id) {
+            if vault.remove(id, now()) {
                 match vault.save() {
                     Ok(()) => {
                         audit("popup-native", id, "account-removed");
@@ -369,6 +372,7 @@ fn serve_save(vault: &mut Vault, req: &serde_json::Value) -> serde_json::Value {
     if let Err(e) = account.current_code(now()) {
         return serde_json::json!({ "error": format!("invalid secret: {e}") });
     }
+    account.updated_at = now();
     let saved_id = vault.upsert(account.clone());
     match vault.save() {
         Ok(()) => {
@@ -395,13 +399,96 @@ fn cmd_recent(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// `keypop sync status|icloud|off` — iCloud Drive sync of the encrypted
+/// vault file. Only the ciphertext ever leaves the machine; the password
+/// is not needed (and never asked) for these operations.
+fn cmd_sync(args: &[String]) -> Result<(), String> {
+    use keypop_core::paths;
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    let local = home_dir().join("vault.enc");
+    let cloud = paths::icloud_vault_path();
+    match sub {
+        "status" => {
+            println!("sync: {}", if paths::sync_enabled() { "icloud" } else { "off" });
+            println!("active vault: {}", vault_path().display());
+            println!("local vault: {} ({})", local.display(), if local.exists() { "exists" } else { "missing" });
+            println!("icloud vault: {} ({})", cloud.display(), if cloud.exists() { "exists" } else { "missing" });
+            Ok(())
+        }
+        "icloud" => {
+            let dir = paths::icloud_drive_dir();
+            if !dir.exists() {
+                return Err(format!(
+                    "iCloud Drive folder not found at {} — enable iCloud Drive first",
+                    dir.display()
+                ));
+            }
+            std::fs::create_dir_all(cloud.parent().unwrap()).map_err(|e| e.to_string())?;
+            match (local.exists(), cloud.exists()) {
+                (true, false) => {
+                    copy_atomic(&local, &cloud)?;
+                    println!("copied local vault to iCloud: {}", cloud.display());
+                }
+                (false, true) => println!("adopting the vault already in iCloud"),
+                (true, true) => {
+                    let same = std::fs::read(&local).ok() == std::fs::read(&cloud).ok();
+                    if !same {
+                        return Err(
+                            "local and iCloud vaults differ — refusing to overwrite either. \
+                             Back one up, delete it, and run `keypop sync icloud` again."
+                                .to_string(),
+                        );
+                    }
+                    println!("local and iCloud vaults are identical");
+                }
+                (false, false) => println!("no vault yet — the next `keypop init` creates it in iCloud"),
+            }
+            paths::set_sync(true)?;
+            println!("sync enabled (sync = \"icloud\" in config.toml)");
+            Ok(())
+        }
+        "off" => {
+            // While sync was on, the iCloud copy is the live one and the
+            // local file is a stale pre-sync snapshot. Always bring the
+            // iCloud vault back (backing the stale local copy up first)
+            // — otherwise deleted accounts would silently resurrect.
+            if cloud.exists() {
+                if local.exists()
+                    && std::fs::read(&local).ok() != std::fs::read(&cloud).ok()
+                {
+                    let backup = home_dir().join("vault.local-backup.enc");
+                    copy_atomic(&local, &backup)?;
+                    println!("previous local vault backed up to {}", backup.display());
+                }
+                copy_atomic(&cloud, &local)?;
+                println!("copied iCloud vault back to {}", local.display());
+            }
+            paths::set_sync(false)?;
+            println!("sync disabled — using the local vault");
+            Ok(())
+        }
+        _ => Err("usage: keypop sync status|icloud|off".to_string()),
+    }
+}
+
+/// Copy via temp file + rename so iCloud never sees a partial vault.
+fn copy_atomic(from: &std::path::Path, to: &std::path::Path) -> Result<(), String> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = to.with_extension(format!("enc.tmp-{}", std::process::id()));
+    std::fs::copy(from, &tmp).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, to).map_err(|e| e.to_string())
+}
+
 fn cmd_import(args: &[String]) -> Result<(), String> {
     let file = args.first().ok_or("usage: keypop import <file with otpauth URIs, one per line>")?;
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut vault = open_vault()?;
     let mut count = 0;
     for line in text.lines().map(|l| l.trim()).filter(|l| l.starts_with("otpauth://")) {
-        let account = otpauth::parse_otpauth(line)?;
+        let mut account = otpauth::parse_otpauth(line)?;
+        account.updated_at = now();
         vault.upsert(account);
         count += 1;
     }

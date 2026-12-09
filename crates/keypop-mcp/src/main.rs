@@ -28,7 +28,7 @@ impl Server {
     fn open() -> Result<Self, String> {
         let password = std::env::var("KEYPOP_PASSWORD")
             .map_err(|_| "KEYPOP_PASSWORD is not set — vault stays locked".to_string())?;
-        let vault = Vault::open(&home_dir().join("vault.enc"), &password)?;
+        let vault = Vault::open(&keypop_core::paths::vault_path(), &password)?;
         let history = History::load(&home_dir().join("history.json"));
         Ok(Self { vault, history })
     }
@@ -46,6 +46,8 @@ impl Server {
     }
 
     fn call_tool(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        // iCloud sync: pick up writes from other machines.
+        self.vault.reload_if_changed();
         match name {
             "list_accounts" => {
                 let list: Vec<Value> = self.vault.accounts.iter().map(Self::public).collect();
@@ -99,7 +101,7 @@ impl Server {
                 }))
             }
             "add_account" => {
-                let account = if let Some(uri) = args.get("uri").and_then(|v| v.as_str()) {
+                let mut account = if let Some(uri) = args.get("uri").and_then(|v| v.as_str()) {
                     otpauth::parse_otpauth(uri)?
                 } else {
                     let get = |k: &str| args.get(k).and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -109,6 +111,7 @@ impl Server {
                         &get("secret").ok_or("secret required")?,
                     )
                 };
+                account.updated_at = now();
                 let id = self.vault.upsert(account);
                 self.vault.save()?;
                 self.audit(&id, "account-added");
