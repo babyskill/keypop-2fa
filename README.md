@@ -27,7 +27,11 @@ crates/
   keypop-core/   TOTP/HOTP (RFC 4226/6238), parse otpauth://, vault mã hoá, history/frecency
   keypop-cli/    CLI: add / list / code / recent / import / popup-data
   keypop-mcp/    MCP server (stdio, JSON-RPC): list_accounts / get_code / recent_accounts / add_account
-  keypop-gui/    Popup desktop: global hotkey + 1 ô input (egui, frameless, always-on-top)
+  keypop-gui/    Popup egui đời đầu (đã thay bằng app native bên dưới, giữ lại để tham khảo)
+native/
+  KeyPopApp/     App macOS native (SwiftUI + NSVisualEffectView kính thật, Carbon hotkey,
+                 gọi keypop serve thường trú) — popup chính thức trên macOS:
+                 tìm tài khoản, thêm/sửa/xoá, chế độ Quick code dán secret ra mã ngay
 docs/
   SPEC.md        Đặc tả đầy đủ (luồng dùng, phím tắt, bảo mật, roadmap)
   MCP.md         Cách đăng ký MCP cho Muse / Claude Code / Cursor
