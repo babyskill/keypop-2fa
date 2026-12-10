@@ -26,8 +26,12 @@ struct Server {
 
 impl Server {
     fn open() -> Result<Self, String> {
-        let password = std::env::var("KEYPOP_PASSWORD")
-            .map_err(|_| "KEYPOP_PASSWORD is not set — vault stays locked".to_string())?;
+        let password = match std::env::var("KEYPOP_PASSWORD") {
+            Ok(p) if !p.is_empty() => p,
+            _ => keypop_core::keychain::stored_password().ok_or(
+                "no password available: set KEYPOP_PASSWORD or run `keypop keychain enable` (macOS) — vault stays locked",
+            )?,
+        };
         let vault = Vault::open(&keypop_core::paths::vault_path(), &password)?;
         let history = History::load(&home_dir().join("history.json"));
         Ok(Self { vault, history })

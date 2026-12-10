@@ -11,7 +11,7 @@ Secret TOTP của các tài khoản. Mất secret = kẻ tấn công tự sinh m
 
 ## Những rủi ro còn lại — nói thẳng
 1. **Máy đã bị chiếm quyền người dùng** thì mọi app 2FA trên máy đó đều thua, KeyPop không ngoại lệ. Đây là đánh đổi có ý thức để lấy tốc độ và MCP.
-2. **Mật khẩu chính trong biến môi trường của MCP config** (cách dùng v1) bị lộ nếu file config bị lộ. Giảm thiểu ở Pha 2 bằng Keychain của OS. Trong lúc chờ: đặt quyền file `600`, đừng commit config lên git.
+2. **Mật khẩu chính trong biến môi trường của MCP config** (cách dùng v1) bị lộ nếu file config bị lộ. ĐÃ CÓ đường thay thế: `keypop keychain enable` lưu mật khẩu vào macOS Keychain (đã kiểm chứng mở khoá trước khi lưu) để MCP/popup không cần biến môi trường nữa. Đánh đổi của Keychain: tiến trình chạy bằng user macOS của bạn khi Keychain đang mở khoá thì đọc được mục này — đổi lại mật khẩu không nằm trong bất kỳ file cấu hình nào. Nếu vẫn dùng biến môi trường: đặt quyền file `600`, đừng commit config lên git.
 3. **Clipboard** giữ mã sau khi copy — các app khác trên máy đọc được clipboard. Popup có tuỳ chọn tự xoá clipboard sau 20 giây (bật mặc định trong config mẫu ở Pha 1).
 4. **Agent được cấp MCP** đồng nghĩa agent lấy được mã của mọi tài khoản trong vault khi vault đang mở. Chỉ đăng ký MCP server này cho client mà bạn tin, và xem audit log định kỳ.
 

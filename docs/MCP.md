@@ -15,15 +15,16 @@ cargo build --release -p keypop-mcp -p keypop-cli
 {
   "mcpServers": {
     "keypop": {
-      "command": "/đường/dẫn/tới/keypop-mcp",
-      "env": { "KEYPOP_PASSWORD": "…" }
+      "command": "/đường/dẫn/tới/keypop-mcp"
     }
   }
 }
 ```
 
-> v1 dùng biến môi trường để mở khoá vault. Xem SECURITY.md mục rủi ro #2 —
-> Pha 2 sẽ chuyển sang Keychain của OS.
+> Mở khoá vault: trên macOS, chạy `keypop keychain enable` một lần để lưu mật
+> khẩu chính vào Keychain — MCP mở vault mà không cần mật khẩu trong file cấu
+> hình. Đường cũ vẫn chạy: thêm `"env": { "KEYPOP_PASSWORD": "…" }` vào cấu
+> hình (xem SECURITY.md rủi ro #2 về đánh đổi của mỗi cách).
 
 ## Tools
 

@@ -29,6 +29,11 @@ fn password() -> Result<String, String> {
             return Ok(p);
         }
     }
+    // macOS Keychain (opt-in via `keypop keychain enable`): lets the MCP
+    // server and the popup unlock without a password in any config file.
+    if let Some(p) = keypop_core::keychain::stored_password() {
+        return Ok(p);
+    }
     eprint!("KeyPop master password: ");
     std::io::stderr().flush().ok();
     let mut line = String::new();
@@ -88,9 +93,10 @@ fn main() {
         "recent" => cmd_recent(rest),
         "import" => cmd_import(rest),
         "sync" => cmd_sync(rest),
+        "keychain" => cmd_keychain(rest),
         _ => {
             eprintln!(
-                "keypop — light Rust 2FA\n\nUSAGE:\n  keypop init\n  keypop add --issuer GitHub --account you@mail --secret BASE32\n  keypop add --uri 'otpauth://totp/...'\n  keypop list\n  keypop code <query>     fuzzy search, prints + copies the code\n  keypop recent [--limit 5]\n  keypop import <otpauth-uris.txt>\n  keypop sync status|icloud|off   iCloud Drive sync of the encrypted vault"
+                "keypop — light Rust 2FA\n\nUSAGE:\n  keypop init\n  keypop add --issuer GitHub --account you@mail --secret BASE32\n  keypop add --uri 'otpauth://totp/...'\n  keypop list\n  keypop code <query>     fuzzy search, prints + copies the code\n  keypop recent [--limit 5]\n  keypop import <file>    otpauth lines, Aegis/2FAS JSON, or Google Sheet CSV\n  keypop sync status|icloud|off   iCloud Drive sync of the encrypted vault\n  keypop keychain enable|disable|status   store the master password in the macOS Keychain"
             );
             Ok(())
         }
@@ -482,17 +488,81 @@ fn copy_atomic(from: &std::path::Path, to: &std::path::Path) -> Result<(), Strin
 }
 
 fn cmd_import(args: &[String]) -> Result<(), String> {
-    let file = args.first().ok_or("usage: keypop import <file with otpauth URIs, one per line>")?;
+    let file = args.first().ok_or(
+        "usage: keypop import <file> — otpauth:// lines, Aegis JSON, 2FAS JSON, or Google Sheet CSV",
+    )?;
     let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let outcome = keypop_core::import::parse_import(&text)?;
     let mut vault = open_vault()?;
     let mut count = 0;
-    for line in text.lines().map(|l| l.trim()).filter(|l| l.starts_with("otpauth://")) {
-        let mut account = otpauth::parse_otpauth(line)?;
+    for mut account in outcome.accounts {
         account.updated_at = now();
         vault.upsert(account);
         count += 1;
     }
     vault.save()?;
-    println!("imported {count} account(s)");
+    println!("imported {count} account(s) from {} ({})", file, outcome.format);
+    for e in &outcome.errors {
+        eprintln!("skipped: {e}");
+    }
+    if !outcome.errors.is_empty() {
+        println!("skipped {} entr(ies) — see above", outcome.errors.len());
+    }
     Ok(())
+}
+
+/// `keypop keychain enable|disable|status` — store the master password in
+/// the macOS Keychain so MCP/popup never need it in a config file.
+/// `enable` verifies the password against the vault before storing it.
+fn cmd_keychain(args: &[String]) -> Result<(), String> {
+    use keypop_core::keychain;
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("status");
+    match sub {
+        "status" => {
+            println!(
+                "keychain: {}",
+                if keychain::is_enabled() {
+                    "enabled (master password stored in the macOS Keychain)"
+                } else {
+                    "not enabled"
+                }
+            );
+            Ok(())
+        }
+        "enable" => {
+            // Ask explicitly (env or prompt), never silently reuse an
+            // already-stored Keychain value, and verify before storing.
+            let pw = if let Ok(p) = std::env::var("KEYPOP_PASSWORD") {
+                if p.is_empty() {
+                    prompt_password()?
+                } else {
+                    p
+                }
+            } else {
+                prompt_password()?
+            };
+            let _vault = Vault::open(&vault_path(), &pw)
+                .map_err(|e| format!("password does not open the vault: {e}"))?;
+            keychain::store_password(&pw)?;
+            println!("stored in the macOS Keychain — MCP and the popup no longer need KEYPOP_PASSWORD");
+            Ok(())
+        }
+        "disable" => {
+            if keychain::remove_password()? {
+                println!("removed from the Keychain");
+            } else {
+                println!("nothing was stored in the Keychain");
+            }
+            Ok(())
+        }
+        _ => Err("usage: keypop keychain enable|disable|status".to_string()),
+    }
+}
+
+fn prompt_password() -> Result<String, String> {
+    eprint!("KeyPop master password: ");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(line.trim().to_string())
 }

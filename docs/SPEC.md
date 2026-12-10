@@ -56,7 +56,7 @@ mcp_require_unlock = true
 - MCP không có tool đọc secret, không có tool export.
 - `add_account` qua MCP chỉ chạy khi vault đang mở khoá ở phiên người dùng — agent không tự mở khoá được bằng mật khẩu nó không có.
 - Audit log tách khỏi history: `~/.keypop/audit.log` (thời gian, kênh, account_id, kết quả) — để người dùng soi lại agent đã lấy mã cho tài khoản nào, lúc nào.
-- Giai đoạn 2: master key lưu trong macOS Keychain / Windows Credential Manager, MCP server xin key qua cơ chế của OS thay vì biến môi trường.
+- Giai đoạn 2 (ĐÃ XONG cho macOS): mật khẩu chính lưu trong macOS Keychain (`keypop keychain enable`), MCP server và popup mở khoá qua Keychain thay vì biến môi trường. Windows Credential Manager chưa làm.
 
 ## 5. Ngoài phạm vi (v1)
 
@@ -71,8 +71,8 @@ mcp_require_unlock = true
 |---|---|---|
 | 0 | Core + vault + CLI + MCP (repo này) | VM này: `cargo test` |
 | 1 | GUI popup egui + global hotkey, chạy thường trú nhẹ (tray) | MacBook của Kien |
-| 2 | Keychain cho master key; MCP unlock theo phiên OS | MacBook |
-| 3 | Import: Google Sheet cũ, Aegis, 2FAS, otpauth migration của Google Authenticator (QR protobuf) | — |
+| 2 | Keychain cho master key; MCP unlock theo phiên OS — ĐÃ XONG (macOS) | MacBook |
+| 3 | Import: Google Sheet cũ, Aegis, 2FAS — ĐÃ XONG; còn lại otpauth migration của Google Authenticator (QR protobuf) | — |
 | 4 | Đóng gói: 1 binary cho macOS (universal) + Linux; trang cài đặt 1 lệnh | Mac mini |
 
 ## 7. Tiêu chí nghiệm thu v1

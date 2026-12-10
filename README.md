@@ -1,94 +1,122 @@
 # KeyPop 2FA
 
-App 2FA siêu nhẹ viết bằng Rust: **tạo mã là chính, lưu là phụ**.
+A featherweight 2FA app written in Rust: **generating codes is the point, storage is just the means**.
 
-Mở bằng phím tắt toàn cục → một popup nhỏ chỉ có **1 ô nhập** → gõ vài chữ →
-Enter → mã được copy, popup biến mất. Đồng thời chạy được như một **MCP server**
-để Muse (và các AI client khác) tự lấy mã khi cần, thay vì phải chờ bạn đọc mã.
+Press a global hotkey → a small popup with **one input field** → type a few letters →
+Enter → the code is copied and the popup disappears. It also runs as an **MCP server**,
+so Muse (and other AI clients) can fetch a code on their own instead of waiting for you to read one out.
 
-## Vì sao có dự án này
+## Why this exists
 
-- Dùng 2FA rất nhiều mỗi ngày, mỗi lần mở điện thoại / app Authenticator là một lần đứt việc.
-- Các app 2FA hiện có nặng, mở chậm, không có MCP, không có lịch sử chọn nhanh.
-- Mã cũ từng nằm rải rác (Google Sheet + Apps Script ở `../2fa-sheet-tool/`) — dự án này là nơi gom về một chỗ, mã hoá đàng hoàng.
+- 2FA prompts show up many times a day; reaching for a phone or an Authenticator app every time breaks your flow.
+- Existing 2FA apps are heavy, slow to open, have no MCP support, and no quick-pick history.
+- Codes used to live scattered around (a Google Sheet + Apps Script, see `../2fa-sheet-tool/`) — this project gathers them into one place, properly encrypted.
 
-## Nguyên tắc thiết kế
+## Design principles
 
-1. **Tạo mã > lưu trữ.** Tính năng số 1 là lấy mã thật nhanh. Lưu trữ chỉ để phục vụ việc đó.
-2. **Secret không bao giờ rời vault.** MCP chỉ trả **mã 6 số + số giây còn lại**, không bao giờ trả secret.
-3. **History là metadata, không phải mã.** Lịch sử chỉ ghi: tài khoản nào, dùng lúc nào, bao nhiêu lần — để xếp hạng gợi ý (frecency). Không lưu mã đã sinh.
-4. **Nhẹ và khởi động nhanh.** Một binary Rust tĩnh, popup chỉ là 1 ô input, không framework web, không runtime.
-5. **Vault mã hoá tại chỗ.** Argon2id → XChaCha20-Poly1305. File vault mang đi nơi khác cũng vô dụng nếu không có mật khẩu chính.
+1. **Generation > storage.** The #1 feature is getting a code, fast. Storage only serves that.
+2. **Secrets never leave the vault.** MCP returns only the **6-digit code + seconds remaining**, never a secret.
+3. **History is metadata, not codes.** History records which account was used, when, and how often — to rank suggestions (frecency). Generated codes are never stored.
+4. **Light and instant.** A single static Rust binary; the popup is one input field. No web framework, no runtime.
+5. **Encrypted at rest.** Argon2id → XChaCha20-Poly1305. A copied vault file is useless without the master password.
 
-## Cấu trúc
+## Layout
 
 ```
 crates/
-  keypop-core/   TOTP/HOTP (RFC 4226/6238), parse otpauth://, vault mã hoá, history/frecency
-  keypop-cli/    CLI: add / list / code / recent / import / popup-data
+  keypop-core/   TOTP/HOTP (RFC 4226/6238), otpauth:// parsing, encrypted vault,
+                 history/frecency, iCloud sync merge, Keychain, bulk import
+  keypop-cli/    CLI: init / add / list / search / code / recent / import / sync / keychain / serve
   keypop-mcp/    MCP server (stdio, JSON-RPC): list_accounts / get_code / recent_accounts / add_account
-  keypop-gui/    Popup egui đời đầu (đã thay bằng app native bên dưới, giữ lại để tham khảo)
+  keypop-gui/    First-generation egui popup (superseded by the native app below, kept for reference)
 native/
-  KeyPopApp/     App macOS native (SwiftUI + NSVisualEffectView kính thật, Carbon hotkey,
-                 gọi keypop serve thường trú) — popup chính thức trên macOS:
-                 tìm tài khoản, thêm/sửa/xoá, chế độ Quick code dán secret ra mã ngay
+  KeyPopApp/     Native macOS app (SwiftUI over a real NSVisualEffectView glass panel,
+                 Carbon global hotkey, talks to a resident `keypop serve` process) —
+                 the real popup on macOS: account search, add/edit/delete,
+                 and Quick code mode (paste a secret, get a code, nothing is saved)
 docs/
-  SPEC.md        Đặc tả đầy đủ (luồng dùng, phím tắt, bảo mật, roadmap)
-  MCP.md         Cách đăng ký MCP cho Muse / Claude Code / Cursor
-  SECURITY.md    Mô hình đe doạ và những gì dự án cố ý KHÔNG làm
+  SPEC.md        Full spec (flows, hotkeys, security, roadmap)
+  MCP.md         How to register the MCP server with Muse / Claude Code / Cursor
+  SECURITY.md    Threat model and what the project deliberately does NOT do
 ```
 
-## Dùng nhanh (CLI)
+## Quick start (CLI)
 
 ```bash
-export KEYPOP_PASSWORD='…'            # mật khẩu chính (hoặc để CLI hỏi)
+export KEYPOP_PASSWORD='…'            # master password (or let the CLI prompt)
 cargo run -p keypop-cli -- init
 cargo run -p keypop-cli -- add --issuer GitHub --account kien@example.com --secret JBSWY3DPEHPK3PXP
 cargo run -p keypop-cli -- add --uri 'otpauth://totp/GitHub:kien@example.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub'
-cargo run -p keypop-cli -- code git        # fuzzy tìm → in mã + copy nếu có pbcopy/xclip
-cargo run -p keypop-cli -- recent          # tài khoản hay dùng / mới dùng, xếp theo frecency
+cargo run -p keypop-cli -- code git        # fuzzy search → print the code + copy if pbcopy/xclip exists
+cargo run -p keypop-cli -- recent          # most used / most recent accounts, frecency-ranked
 cargo run -p keypop-cli -- list
 ```
 
 ## Popup
 
-- Phím tắt mặc định: **Cmd+K** trên macOS / **Ctrl+K** nơi khác, và hỗ trợ cấu hình **Shift+K** — đổi được trong `~/.keypop/config.toml` (`hotkey = "cmd+k"`, `"shift+k"`, `"cmd+shift+k"`…).
-- Mở lên: 1 ô input, danh sách gợi ý xếp theo frecency, gõ để lọc, ↑/↓ chọn, **Enter = copy mã + đóng**, Esc = đóng.
-- Popup không hiện secret, chỉ hiện `issuer • account • ●●● ●●●` cho tới khi chọn xong mới copy mã.
+- Default hotkey: **Cmd+K** on macOS / **Ctrl+K** elsewhere, also configurable as **Shift+K** — set it in `~/.keypop/config.toml` (`hotkey = "cmd+k"`, `"shift+k"`, `"cmd+shift+k"`, …).
+- The popup opens on **Quick code** by default: paste any base32 secret (or a full `otpauth://` URI) and the current code appears immediately — copy it, clear it, done. Quick secrets live in memory only and are never written to disk.
+- In **Accounts** mode: type to filter the frecency-ranked list, ↑/↓ to move — the selected row shows its live code and countdown — **Enter = copy the code + close**, Esc = close, click-away = hide (state is kept; the hotkey brings it back).
+- Accounts can be added, edited, and deleted right in the popup. The popup never displays a secret.
 
-## Đồng bộ qua iCloud
+## Master password in the macOS Keychain
 
 ```bash
-keypop sync icloud   # bật: vault chuyển vào iCloud Drive/KeyPop/
-keypop sync status   # xem trạng thái + đường dẫn vault đang dùng
-keypop sync off      # tắt: chép vault từ iCloud về máy (bản local cũ được sao lưu riêng)
+keypop keychain enable    # verify the password against the vault, then store it in the Keychain
+keypop keychain status
+keypop keychain disable   # remove it again
 ```
 
-- Chỉ file vault **đã mã hoá** nằm trên iCloud — Apple không bao giờ thấy secret hay mật khẩu. Mọi máy dùng chung một mật khẩu chính.
-- Hai máy sửa cùng lúc không mất dữ liệu: mỗi lần ghi, KeyPop hợp nhất theo từng tài khoản (bản sửa mới nhất thắng), account đã xoá có "bia mộ" (tombstone) nên máy cũ không làm nó sống lại.
-- App đang chạy tự nạp lại khi máy khác vừa ghi — mở popup lên là thấy tài khoản mới.
-- Lịch sử dùng (frecency) và audit log ở yên trên từng máy, không đồng bộ.
-- Lưu ý: nếu iCloud bật "Optimize Mac Storage", file có thể bị đẩy lên mây hoàn toàn — máy đang offline sẽ không mở được vault cho tới khi có mạng để tải về.
+With the password in the login Keychain (service `KeyPop`, account `master`), the MCP server and the popup unlock with **no password in any config file and no environment variable**. Unlock order: `KEYPOP_PASSWORD` env → Keychain → interactive prompt. This is opt-in; the trade-off is the usual one — anything running as your macOS user with an unlocked Keychain can read the item, in exchange for never writing the password down in a config. macOS only.
+
+## Sync via iCloud
+
+```bash
+keypop sync icloud   # on: the vault moves into iCloud Drive/KeyPop/
+keypop sync status   # state + which vault path is active
+keypop sync off      # off: copy the iCloud vault back (the stale local copy is backed up separately)
+```
+
+- Only the **encrypted** vault file sits in iCloud — Apple never sees a secret or the password. Every machine must use the same master password.
+- Two machines editing at once lose nothing: every write merges per account (newest edit wins), and deletions leave a tombstone so a stale machine cannot resurrect a deleted account.
+- A running app reloads automatically when another machine writes — open the popup and the new account is just there.
+- Usage history (frecency) and the audit log stay on each machine; they are not synced.
+- Caveat: with "Optimize Mac Storage" on, iCloud may evict the file to the cloud — an offline machine then cannot open the vault until the file downloads again.
+
+## Import
+
+```bash
+keypop import accounts.txt      # one otpauth:// URI per line
+keypop import aegis-export.json # Aegis plain (unencrypted) JSON export
+keypop import 2fas-backup.json  # 2FAS unprotected JSON backup
+keypop import sheet.csv         # CSV export of the old Google Sheet tool
+```
+
+The format is auto-detected from the file content. Bad entries never abort the import — valid accounts are imported and every skipped entry is reported. Encrypted Aegis vaults and password-protected 2FAS backups are rejected with guidance to export an unprotected file. The Sheet format expects the old layout: email in column B, base32 secret in column E (spaces every 4 characters are fine); duplicate rows collapse into one account.
 
 ## MCP
 
-Xem `docs/MCP.md`. Tóm tắt: đăng ký `keypop-mcp` như stdio server, Muse sẽ có tools:
+See `docs/MCP.md`. In short: register `keypop-mcp` as a stdio server and Muse gets these tools:
 
-| Tool | Trả về | Không bao giờ trả |
+| Tool | Returns | Never returns |
 |---|---|---|
-| `list_accounts` | issuer, account, id | secret |
-| `get_code` | mã hiện tại, giây còn lại, account đã khớp | secret |
-| `recent_accounts` | danh sách theo frecency | secret, mã cũ |
-| `add_account` | id của tài khoản mới (cần vault đang mở khoá) | — |
+| `list_accounts` | issuer, account, id | secrets |
+| `get_code` | current code, seconds remaining, matched account | secrets |
+| `recent_accounts` | frecency-ranked list | secrets, old codes |
+| `add_account` | id of the new account (vault must be unlocked) | — |
 
-## Trạng thái
+## Status
 
-- [x] Core TOTP khớp test vector RFC 6238 (có unit test, `cargo test` xanh)
-- [x] Vault mã hoá Argon2id + XChaCha20-Poly1305 (có unit test round-trip + sai mật khẩu bị từ chối)
-- [x] History / frecency (có unit test)
-- [x] CLI add/list/code/recent/import otpauth
-- [x] MCP server stdio, test được bằng JSON-RPC thô (xem `examples/mcp_smoke.sh`)
-- [x] GUI popup egui + global hotkey (code xong, `scripts/install-mac.sh` để build/cài trên Mac — cần chạy thử trên máy Mac thật)
-- [x] Đồng bộ vault qua iCloud Drive (`keypop sync icloud`) — merge theo từng tài khoản + tombstone chống hồi sinh, có unit test và test tích hợp hai máy
-- [ ] Lưu master key vào macOS Keychain để MCP không cần mật khẩu trong file cấu hình
-- [ ] Import hàng loạt từ Google Sheet cũ (`2fa-sheet-tool`) và từ file export Aegis / 2FAS
+- [x] TOTP core matches the RFC 6238 test vectors (unit-tested, `cargo test` green)
+- [x] Encrypted vault: Argon2id + XChaCha20-Poly1305 (round-trip + wrong-password tests)
+- [x] History / frecency ranking (unit-tested)
+- [x] CLI add/list/search/code/recent/import
+- [x] MCP stdio server, testable with raw JSON-RPC (see `examples/mcp_smoke.sh`)
+- [x] Native macOS popup (SwiftUI + real glass), global hotkey, account CRUD, Quick code mode
+- [x] iCloud Drive vault sync (`keypop sync icloud`) — per-account merge + deletion tombstones, unit-tested plus a two-machine integration test
+- [x] Master password in the macOS Keychain (`keypop keychain enable`) — MCP needs no password in its config
+- [x] Bulk import from the old Google Sheet (CSV), Aegis, and 2FAS exports
+
+## License
+
+MIT — see `LICENSE`.

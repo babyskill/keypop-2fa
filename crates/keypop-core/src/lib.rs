@@ -2,6 +2,8 @@
 //! and usage history with frecency ranking. No UI, no network.
 
 pub mod history;
+pub mod import;
+pub mod keychain;
 pub mod otp;
 pub mod otpauth;
 pub mod paths;
