@@ -152,15 +152,16 @@ fn cmd_search(args: &[String]) -> Result<(), String> {
     let vault = open_vault()?;
     let history = History::load(&history_path());
     let ranked = rank(&vault.accounts, &history, &query, now());
+    let total = ranked.len();
     let list: Vec<_> = ranked
         .iter()
-        .take(8)
+        .take(500)
         .map(|a| {
             let (_, remaining) = a.current_code(now()).unwrap_or_default();
             serde_json::json!({ "id": a.id, "issuer": a.issuer, "account": a.account, "seconds_remaining": remaining })
         })
         .collect();
-    println!("{}", serde_json::json!({ "accounts": list }));
+    println!("{}", serde_json::json!({ "accounts": list, "total": total }));
     Ok(())
 }
 
@@ -242,15 +243,18 @@ fn serve_one(vault: &mut Vault, cmd: &str, req: &serde_json::Value) -> serde_jso
             let query = req.get("query").and_then(|v| v.as_str()).unwrap_or("");
             let history = History::load(&history_path());
             let ranked = rank(&vault.accounts, &history, query, now());
+            // Return every match (the popup shows 8 rows and scrolls);
+            // the cap only bounds a pathological payload.
+            let total = ranked.len();
             let list: Vec<_> = ranked
                 .iter()
-                .take(8)
+                .take(500)
                 .map(|a| {
                     let (_, remaining) = a.current_code(now()).unwrap_or_default();
                     serde_json::json!({ "id": a.id, "issuer": a.issuer, "account": a.account, "seconds_remaining": remaining })
                 })
                 .collect();
-            serde_json::json!({ "accounts": list })
+            serde_json::json!({ "accounts": list, "total": total })
         }
         "code" => {
             let id = req.get("id").and_then(|v| v.as_str()).unwrap_or("");

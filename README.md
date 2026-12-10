@@ -56,7 +56,7 @@ cargo run -p keypop-cli -- list
 
 - Default hotkey: **Cmd+K** on macOS / **Ctrl+K** elsewhere, also configurable as **Shift+K** — set it in `~/.keypop/config.toml` (`hotkey = "cmd+k"`, `"shift+k"`, `"cmd+shift+k"`, …).
 - The popup opens on **Quick code** by default: paste any base32 secret (or a full `otpauth://` URI) and the current code appears immediately — copy it, clear it, done. Quick secrets live in memory only and are never written to disk.
-- In **Accounts** mode: type to filter the frecency-ranked list, ↑/↓ to move — the selected row shows its live code and countdown — **Enter = copy the code + close**, Esc = close, click-away = hide (state is kept; the hotkey brings it back).
+- In **Accounts** mode: type to filter the frecency-ranked list, ↑/↓ to move — the selected row shows its live code and countdown — **Enter = copy the code + close**, Esc = close, click-away = hide (state is kept; the hotkey brings it back). The list shows 8 rows and scrolls, so every account stays reachable however many you store; a position indicator (`21 of 50`) appears when the list is long.
 - Accounts can be added, edited, and deleted right in the popup. The popup never displays a secret.
 
 ## Master password in the macOS Keychain

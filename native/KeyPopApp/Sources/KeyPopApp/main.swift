@@ -27,6 +27,9 @@ final class PopupModel: ObservableObject {
 
     @Published var query: String = "" { didSet { refresh() } }
     @Published var accounts: [KPAccount] = []
+    // Total matches for the current query (accounts holds all of them;
+    // the list shows 8 rows and scrolls through the rest).
+    @Published var totalMatches: Int = 0
     @Published var selected: Int = 0 { didSet { fetchSelectedCode() } }
     // Live code of the selected account, shown in its row. Display-only
     // fetch (the Rust `display` command records nothing).
@@ -101,9 +104,10 @@ final class PopupModel: ObservableObject {
         let q = query
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            let results = self.client.search(q)
+            let (results, total) = self.client.search(q)
             DispatchQueue.main.async {
                 self.accounts = results
+                self.totalMatches = total
                 if self.selected >= results.count { self.selected = 0 }
                 if results.isEmpty {
                     self.selectedCode = ""
@@ -382,9 +386,16 @@ struct ContentView: View {
         .padding(.vertical, 14)
     }
 
+    // Every matching account is reachable: 8 rows visible, the rest by
+    // scrolling (trackpad/wheel) or holding ↑/↓ — the selection is always
+    // scrolled into view. Row pitch is fixed (34pt + 2pt spacing) so the
+    // list height is exact and the panel never grows past 8 rows.
     private var rows: some View {
-        VStack(spacing: 2) {
-            ForEach(Array(model.accounts.enumerated()), id: \.element.id) { index, account in
+        let visible = min(model.accounts.count, 8)
+        return ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(spacing: 2) {
+                    ForEach(Array(model.accounts.enumerated()), id: \.element.id) { index, account in
                 HStack(spacing: 8) {
                     Text(account.issuer)
                         .font(.system(size: 15, weight: .semibold))
@@ -422,7 +433,7 @@ struct ContentView: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
+                .frame(height: 34)
                 .background(
                     RoundedRectangle(cornerRadius: 9)
                         .fill(index == model.selected
@@ -437,11 +448,26 @@ struct ContentView: View {
                         model.selected = index
                     }
                 }
+                .id(account.id)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 6)
+                .padding(.bottom, 2)
+            }
+            .frame(height: CGFloat(visible) * 36 + 6)
+            .onChange(of: model.selected) { _, idx in
+                guard model.accounts.indices.contains(idx) else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo(model.accounts[idx].id, anchor: .center)
+                }
+            }
+            .onAppear {
+                if model.accounts.indices.contains(model.selected) {
+                    proxy.scrollTo(model.accounts[model.selected].id, anchor: .center)
+                }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 6)
-        .padding(.bottom, 2)
     }
 
     private func deleteBar(_ target: KPAccount) -> some View {
@@ -574,7 +600,13 @@ struct ContentView: View {
             }
             Text("esc close").foregroundStyle(.tertiary)
             Spacer()
-            Text("KeyPop").foregroundStyle(.tertiary)
+            if model.mode == .accounts, model.totalMatches > 8 {
+                // Long list: show where the selection sits in the whole.
+                Text("\(model.selected + 1) of \(model.totalMatches) · scroll")
+                    .foregroundStyle(.tertiary)
+            } else {
+                Text("KeyPop").foregroundStyle(.tertiary)
+            }
         }
         .font(.system(size: 11))
         .padding(.horizontal, 16)
@@ -776,6 +808,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.captureWindowComposited("/tmp/keypop-window.png")
                 self?.model.mode = .quick
                 self?.model.quickInput = "JBSWY3DPEHPK3PXP"
+            }
+            // Optional scroll check (many-account vault): jump the
+            // selection deep into the list; the capture must show it
+            // scrolled into view with the position footer.
+            if TestEnv.get("KEYPOP_SELFTEST_SCROLL") == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.8) { [weak self] in
+                    self?.model.mode = .accounts
+                    self?.model.move(20)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 4.6) { [weak self] in
+                    self?.fitPanel()
+                    Self.dbg("scroll-capture selected=\(self?.model.selected ?? -1) count=\(self?.model.accounts.count ?? -1) total=\(self?.model.totalMatches ?? -1)")
+                    self?.captureWindowComposited("/tmp/keypop-window-scroll.png")
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 5.2) { [weak self] in
                 self?.fitPanel()

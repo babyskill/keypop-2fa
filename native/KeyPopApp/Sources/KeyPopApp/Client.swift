@@ -7,7 +7,7 @@ struct KPAccount: Codable, Identifiable, Equatable {
     var seconds_remaining: Int?
 }
 
-struct SearchResponse: Codable { let accounts: [KPAccount] }
+struct SearchResponse: Codable { let accounts: [KPAccount]; let total: Int? }
 struct CodeResponse: Codable {
     let code: String
     let account_id: String
@@ -108,12 +108,12 @@ final class KeyPopClient {
         return (try? JSONSerialization.jsonObject(with: buf)) as? [String: Any]
     }
 
-    func search(_ query: String) -> [KPAccount] {
+    func search(_ query: String) -> (accounts: [KPAccount], total: Int) {
         guard let resp = request(["cmd": "search", "query": query]),
               let data = try? JSONSerialization.data(withJSONObject: resp),
               let decoded = try? JSONDecoder().decode(SearchResponse.self, from: data)
-        else { return [] }
-        return decoded.accounts
+        else { return ([], 0) }
+        return (decoded.accounts, decoded.total ?? decoded.accounts.count)
     }
 
     /// Current code for DISPLAY in the list (no history/audit/clipboard).
