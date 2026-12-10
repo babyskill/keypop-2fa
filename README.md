@@ -6,6 +6,10 @@ Press a global hotkey → a small popup with **one input field** → type a few 
 Enter → the code is copied and the popup disappears. It also runs as an **MCP server**,
 so Muse (and other AI clients) can fetch a code on their own instead of waiting for you to read one out.
 
+## Download
+
+Prebuilt binaries for **macOS** (universal: Apple Silicon + Intel, native SwiftUI popup) and **Windows** (x86_64, popup + CLI + MCP) are on the [Releases page](https://github.com/babyskill/keypop-2fa/releases), built by GitHub Actions from the tagged source. Install steps are in each release's notes. The macOS app is not notarized yet, so the first launch needs right-click → Open.
+
 ## Why this exists
 
 - 2FA prompts show up many times a day; reaching for a phone or an Authenticator app every time breaks your flow.
@@ -116,6 +120,8 @@ See `docs/MCP.md`. In short: register `keypop-mcp` as a stdio server and Muse ge
 - [x] iCloud Drive vault sync (`keypop sync icloud`) — per-account merge + deletion tombstones, unit-tested plus a two-machine integration test
 - [x] Master password in the macOS Keychain (`keypop keychain enable`) — MCP needs no password in its config
 - [x] Bulk import from the old Google Sheet (CSV), Aegis, and 2FAS exports
+- [x] Scrollable account list (every match, frecency-ranked)
+- [x] macOS + Windows release builds on GitHub Releases (Actions, on tag)
 
 ## License
 

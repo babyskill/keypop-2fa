@@ -1808,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "keypop-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keypop-core",
  "rpassword",
@@ -1817,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "keypop-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "base32",
@@ -1834,7 +1834,7 @@ dependencies = [
 
 [[package]]
 name = "keypop-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "eframe",
@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "keypop-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keypop-core",
  "serde_json",

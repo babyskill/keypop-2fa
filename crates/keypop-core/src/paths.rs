@@ -13,16 +13,20 @@
 
 use std::path::PathBuf;
 
-/// The KeyPop home directory: `KEYPOP_HOME` or `~/.keypop`.
-pub fn keypop_home() -> PathBuf {
-    PathBuf::from(std::env::var("KEYPOP_HOME").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        format!("{home}/.keypop")
-    }))
+/// The user's home directory (`HOME`, or `USERPROFILE` on Windows).
+fn real_home() -> PathBuf {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
+    PathBuf::from(home)
 }
 
-fn real_home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+/// The KeyPop home directory: `KEYPOP_HOME` or `~/.keypop`.
+pub fn keypop_home() -> PathBuf {
+    match std::env::var("KEYPOP_HOME") {
+        Ok(d) if !d.is_empty() => PathBuf::from(d),
+        _ => real_home().join(".keypop"),
+    }
 }
 
 /// The iCloud Drive folder (macOS). May not exist when iCloud Drive is

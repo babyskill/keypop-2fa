@@ -1,0 +1,94 @@
+name: Release
+
+# Push a tag like v0.2.0 to build macOS + Windows downloads and publish
+# them as a GitHub Release. workflow_dispatch builds the same artifacts
+# without publishing (for checking the pipeline).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build CLI + MCP (universal)
+        run: |
+          cargo build --release -p keypop-cli -p keypop-mcp --target aarch64-apple-darwin
+          cargo build --release -p keypop-cli -p keypop-mcp --target x86_64-apple-darwin
+          mkdir -p dist/bin
+          for bin in keypop keypop-mcp; do
+            lipo -create \
+              "target/aarch64-apple-darwin/release/$bin" \
+              "target/x86_64-apple-darwin/release/$bin" \
+              -output "dist/bin/$bin"
+          done
+      - name: Build KeyPop.app (universal)
+        env:
+          KEYPOP_UNIVERSAL: "1"
+          KEYPOP_APP_OUT: ${{ github.workspace }}/dist/KeyPop.app
+        run: bash native/KeyPopApp/build_app.sh
+      - name: Package
+        run: cd dist && zip -r ../keypop-macos-universal.zip KeyPop.app bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: keypop-macos-universal.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build CLI + MCP + popup
+        run: cargo build --release -p keypop-cli -p keypop-mcp -p keypop-gui
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/keypop.exe dist/
+          Copy-Item target/release/keypop-mcp.exe dist/
+          Copy-Item target/release/keypop-gui.exe dist/
+          Compress-Archive -Path dist/* -DestinationPath keypop-windows-x86_64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: keypop-windows-x86_64.zip
+
+  release:
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            keypop-macos-universal.zip
+            keypop-windows-x86_64.zip
+          generate_release_notes: true
+          body: |
+            ## Install
+
+            **macOS** (`keypop-macos-universal.zip`, Apple Silicon + Intel):
+            1. Unzip, move `KeyPop.app` to `/Applications`.
+            2. Copy `bin/keypop` and `bin/keypop-mcp` to `~/.local/bin/` (the app talks to `~/.local/bin/keypop`).
+            3. Create your vault: `keypop init`, then optionally `keypop keychain enable` so MCP needs no password in its config.
+            4. The app is not notarized yet: first launch, right-click → Open (or `xattr -d com.apple.quarantine /Applications/KeyPop.app`).
+
+            **Windows** (`keypop-windows-x86_64.zip`):
+            1. Unzip anywhere.
+            2. Create your vault: `keypop.exe init`, add accounts with `keypop.exe add ...` or `keypop.exe import <file>`.
+            3. Run `keypop-gui.exe` — it stays resident; press the hotkey (default Ctrl+K, configurable in `%USERPROFILE%\.keypop\config.toml`) for the popup.
+            4. `keypop-mcp.exe` is the MCP server for AI clients (set `KEYPOP_PASSWORD` in the client config; Keychain unlock is macOS-only).

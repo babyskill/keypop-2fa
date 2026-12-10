@@ -8,6 +8,10 @@
 //!   and clears the clipboard after `clear_clipboard_seconds`.
 //! - Esc or focus loss hides the window without issuing a code.
 
+// On Windows this is a resident popup, not a console app: no console
+// window behind it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod hotkey;
 
 use eframe::egui;
@@ -25,10 +29,7 @@ fn now() -> u64 {
 }
 
 fn home_dir() -> PathBuf {
-    PathBuf::from(std::env::var("KEYPOP_HOME").unwrap_or_else(|_| {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        format!("{home}/.keypop")
-    }))
+    keypop_core::paths::keypop_home()
 }
 
 fn code_for_key(key: &str) -> Option<Code> {
@@ -100,7 +101,7 @@ impl KeyPopApp {
         let mut unlock_error = String::new();
         if let Ok(pw) = std::env::var("KEYPOP_PASSWORD") {
             if !pw.is_empty() {
-                match Vault::open(&home_dir().join("vault.enc"), &pw) {
+                match Vault::open(&keypop_core::paths::vault_path(), &pw) {
                     Ok(v) => vault = Some(v),
                     Err(e) => unlock_error = e,
                 }
@@ -287,7 +288,7 @@ impl eframe::App for KeyPopApp {
                     ui.colored_label(egui::Color32::RED, &self.unlock_error);
                 }
                 if try_unlock {
-                    match Vault::open(&home_dir().join("vault.enc"), &self.password) {
+                    match Vault::open(&keypop_core::paths::vault_path(), &self.password) {
                         Ok(v) => {
                             self.vault = Some(v);
                             self.unlock_error.clear();
