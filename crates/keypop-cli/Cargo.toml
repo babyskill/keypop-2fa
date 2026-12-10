@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 keypop-core = { path = "../keypop-core" }
 serde_json = "1"
+rpassword = "7"

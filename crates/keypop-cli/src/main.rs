@@ -1,5 +1,6 @@
 //! KeyPop CLI: init / add / list / code / recent / import.
-//! Password comes from KEYPOP_PASSWORD or an interactive prompt (stderr).
+//! Password comes from KEYPOP_PASSWORD, the macOS Keychain, or a hidden
+//! interactive prompt (echo disabled, prompt on stderr).
 
 use keypop_core::{otpauth, rank, Account, History, Vault};
 use std::io::Write;
@@ -34,11 +35,7 @@ fn password() -> Result<String, String> {
     if let Some(p) = keypop_core::keychain::stored_password() {
         return Ok(p);
     }
-    eprint!("KeyPop master password: ");
-    std::io::stderr().flush().ok();
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    Ok(line.trim().to_string())
+    prompt_password()
 }
 
 fn open_vault() -> Result<Vault, String> {
@@ -559,10 +556,12 @@ fn cmd_keychain(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Read the master password from the terminal with echo disabled, so it
+/// never appears on screen (or in scrollback / screen recordings). When
+/// stdin is not a TTY (scripts, pipes), rpassword falls back to reading a
+/// plain line, keeping automation working.
 fn prompt_password() -> Result<String, String> {
-    eprint!("KeyPop master password: ");
-    std::io::stderr().flush().ok();
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-    Ok(line.trim().to_string())
+    let pw = rpassword::prompt_password("KeyPop master password: ")
+        .map_err(|e| e.to_string())?;
+    Ok(pw.trim().to_string())
 }
